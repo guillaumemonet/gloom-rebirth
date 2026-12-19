@@ -3,7 +3,8 @@ plugins {
 }
 
 /**
- * Gloom Rebirth — vue 3D temps réel (jMonkeyEngine) du portage Java de Gloom.
+ * Gloom Rebirth — vue 3D temps réel (OpenGL, mode 3D de la bibliothèque commune des portages
+ * amiga-port-kit) du portage Java de Gloom.
  *
  * Ce projet ne contient QUE le code propre à la 3D (src/gloom/rebirth). La simulation (gameplay,
  * IA, maps, audio, script…) est celle du portage fidèle : ses sources sont compilées telles quelles
@@ -15,30 +16,22 @@ repositories {
 }
 
 ext {
-    lwjglVersion = '3.3.4'
+    // LWJGL : OpenAL pour le son du moteur partagé (host.Audio) ; la fenêtre (GLFW + OpenGL) vient
+    // du kit, même version que lui
+    lwjglVersion = '3.3.6'
     lwjglNatives = 'natives-windows'
-    jmeVersion = '3.6.1-stable'
     // sources du moteur partagé (portage fidèle)
     engineSrc = file('../gloom-java/src')
 }
 
 dependencies {
-    // LWJGL : utilisé directement par le moteur partagé (host.Audio = OpenAL) et par DesktopGlue (GLFW)
-    implementation platform("org.lwjgl:lwjgl-bom:$lwjglVersion")
-    implementation 'org.lwjgl:lwjgl'
-    implementation 'org.lwjgl:lwjgl-glfw'
-    implementation 'org.lwjgl:lwjgl-opengl'
-    implementation 'org.lwjgl:lwjgl-openal'
-    runtimeOnly "org.lwjgl:lwjgl::$lwjglNatives"
-    runtimeOnly "org.lwjgl:lwjgl-glfw::$lwjglNatives"
-    runtimeOnly "org.lwjgl:lwjgl-opengl::$lwjglNatives"
-    runtimeOnly "org.lwjgl:lwjgl-openal::$lwjglNatives"
+    // bibliothèque commune des portages (ports/amiga-port-kit) : la fenêtre (OpenGL calé sur
+    // l'écran, rendus, plein écran, manettes, souris) et son mode 3D (GlGame)
+    implementation 'fr.eloane.kit:kit-display-desktop:0.7.0'
 
-    // jMonkeyEngine 3 (backend LWJGL3)
-    implementation "org.jmonkeyengine:jme3-core:$jmeVersion"
-    implementation "org.jmonkeyengine:jme3-desktop:$jmeVersion"   // AWTLoader, Screenshots
-    implementation "org.jmonkeyengine:jme3-effects:$jmeVersion"   // FogFilter, BloomFilter
-    runtimeOnly    "org.jmonkeyengine:jme3-lwjgl3:$jmeVersion"     // backend LWJGL3 + natives
+    implementation platform("org.lwjgl:lwjgl-bom:$lwjglVersion")
+    implementation 'org.lwjgl:lwjgl-openal'
+    runtimeOnly "org.lwjgl:lwjgl-openal::$lwjglNatives"
 }
 
 sourceSets {
@@ -71,7 +64,7 @@ base {
 }
 
 application {
-    mainClass = 'gloom.rebirth.Rebirth'
+    mainClass = 'gloom.rebirth.Main'
     applicationName = 'GloomRebirth'
 }
 
@@ -81,22 +74,24 @@ def runRoot = projectDir
 
 tasks.named('run') {
     workingDir = runRoot
-    systemProperties System.getProperties().subMap(['shot', 'map', 'tile', 'speed', 'mousesens', 'fov'])
+    systemProperties System.getProperties().subMap(['map', 'tile', 'speed', 'mousesens', 'fov'])
 }
 
 // Source des données : disquettes Gloom Deluxe (cf. gloom.boot.Disks) ou dossier (-Dgloom.assets=).
 tasks.withType(JavaExec).configureEach {
     systemProperties System.getProperties().subMap(['gloom.adf', 'gloom.assets', 'gloom.noDownload'])
+    // les réglages du kit, dont -Dkit.screenshot=f.png -Dkit.screenshot.after=N (capture puis sortie)
+    systemProperties System.getProperties().findAll { it.key.toString().startsWith('kit.') || it.key.toString().startsWith('rebirth.') }
 }
 
 // Alias historique : `gradle rebirth` (= run).
 tasks.register('rebirth', JavaExec) {
     group = 'application'
-    description = 'Vue 3D Gloom Rebirth (jMonkeyEngine). -Dshot = capture rebirth.png puis quitte'
+    description = 'Vue 3D Gloom Rebirth. -Dkit.screenshot=rebirth.png = capture puis quitte'
     classpath = sourceSets.main.runtimeClasspath
-    mainClass = 'gloom.rebirth.Rebirth'
+    mainClass = 'gloom.rebirth.Main'
     workingDir = runRoot
-    systemProperties System.getProperties().subMap(['shot', 'map', 'tile', 'speed', 'mousesens', 'fov'])
+    systemProperties System.getProperties().subMap(['map', 'tile', 'speed', 'mousesens', 'fov'])
 }
 
 // Extrait les textures d'un niveau en PNG (base) → hd_src/<épisode>/, entrée de scripts/upscale-textures.py.
@@ -110,11 +105,11 @@ tasks.register('dumpTextures', JavaExec) {
 }
 
 // ===========================================================================
-// Distribution native autonome (jpackage) — même principe que gloom-java : moteur + jME + JRE
+// Distribution native autonome (jpackage) — même principe que gloom-java : moteur + kit + JRE
 // embarqués, AUCUNE donnée de jeu ; au premier lancement, le jeu cherche les disquettes Gloom
 // Deluxe ($APPDIR/adf, ~/.gloom-java/adf…) ou propose de les télécharger (rien sans un oui).
 // ===========================================================================
-def appVersion = '0.7'
+def appVersion = '0.8'
 def jpackageInputDir = layout.buildDirectory.dir('jpackage-input')
 def jpackageOutDir = layout.buildDirectory.dir('jpackage')
 def isWindows = System.getProperty('os.name').toLowerCase().contains('win')
@@ -123,7 +118,7 @@ def jpackageTool = javaToolchains.launcherFor { languageVersion = JavaLanguageVe
 
 tasks.register('jpackageStage', Copy) {
     group = 'distribution'
-    description = "Prépare l'entrée jpackage (jar + jME + natives LWJGL)"
+    description = "Prépare l'entrée jpackage (jar + kit + natives LWJGL)"
     dependsOn tasks.named('jar')
     doFirst { delete jpackageInputDir.get().asFile }
     into jpackageInputDir
@@ -148,7 +143,7 @@ tasks.register('jpackage', Exec) {
             '--description', 'Gloom Rebirth - vue 3D du portage Java de Gloom, par Guillaume Monet',
             '--input', jpackageInputDir.get().asFile.absolutePath,
             '--main-jar', tasks.named('jar').get().archiveFileName.get(),
-            '--main-class', 'gloom.rebirth.Rebirth',
+            '--main-class', 'gloom.rebirth.Main',
             '--dest', jpackageOutDir.get().asFile.absolutePath,
             '--java-options', '-Dgloom.appdir=$APPDIR',
             '--java-options', '-Xmx1g'

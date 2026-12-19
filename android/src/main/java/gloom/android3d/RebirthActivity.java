@@ -1,94 +1,139 @@
 package gloom.android3d;
 
+import android.app.Activity;
 import android.os.Bundle;
-import android.view.ViewGroup;
-import android.widget.FrameLayout;
-
-import com.jme3.app.AndroidHarness;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
 
 import java.io.File;
+import java.util.List;
 
+import fr.eloane.kit.display.Button;
+import fr.eloane.kit.display.Geometry;
+import fr.eloane.kit.display.TouchKey;
+import fr.eloane.kit.display.android.GameScreen;
+import gloom.android.AndroidAudio;
 import gloom.boot.Boot;
 import gloom.boot.DiskFetch;
+import gloom.rebirth.Options;
 import gloom.rebirth.Rebirth;
 
 /**
- * Hôte Android de la vue 3D. {@link AndroidHarness} est le pont fourni par jMonkeyEngine : il crée
- * le contexte OpenGL ES, instancie l'application nommée par {@code appClass} et la pilote au fil du
- * cycle de vie de l'Activity. Rien du moteur ni de {@link Rebirth} n'est réécrit ici.
+ * Hôte Android de la vue 3D : l'écran de jeu de la bibliothèque commune des portages
+ * (amiga-port-kit, {@link GameScreen}) — 3D OpenGL ES à la résolution choisie, rendus, pad tactile
+ * habillé, manettes, écran « Options » en jeu. Rien du moteur ni de {@link Rebirth} n'est réécrit.
  *
- * Trois réglages avant le démarrage :
- * <ul>
- *   <li>les disquettes Gloom Deluxe → le dossier privé {@code adf/} peuplé par {@link SetupActivity} ;</li>
- *   <li>{@code user.home} → le même dossier, pour qu'{@code Options} y écrive ses préférences au
- *       lieu de tenter la racine du système (où l'écriture échoue) ;</li>
- *   <li>{@code Rebirth.postFx} → coupé par défaut sur mobile : ombres, brouillard et bloom sont les
- *       passes les plus risquées en OpenGL ES. Le rendu du niveau n'en dépend pas, donc si l'écran
- *       reste noir on saura que le problème est ailleurs.</li>
- * </ul>
+ * Pad tactile : la croix (ou le stick) avance, recule et tourne ; FIRE tire et valide les menus ;
+ * les deux pas de côté ; MENU en haut à droite recule d'un cran (partie → menu → quitter), comme
+ * Retour. Glisser sur l'image tourne la vue.
+ *
+ * Réglages d'essai en extras de l'intent : {@code fx} (masque des effets), {@code bench},
+ * {@code bd} (sous-échantillonnage du bloom), {@code bi}/{@code be} (intensité, exposition),
+ * {@code lights} (plafond des lumières du niveau).
  */
-public final class RebirthActivity extends AndroidHarness {
+public final class RebirthActivity extends Activity {
 
-    /**
-     * Effets actifs par défaut sur mobile : TOUS — mesure à l'appui.
-     *
-     * Le banc d'essai (scène figée, appareil de test) a montré que la géométrie ne compte pour rien
-     * (204 triangles, 27 draw calls : c'est un jeu de 1995) et que TOUT le coût est par pixel :
-     * 2,6 Mpx, un éclairage à 14 lumières, puis les passes plein écran. Le seul effet qui faisait
-     * déborder le budget de 16,6 ms était le BLOOM en pleine résolution — 45,6 fps contre 55,4 sans
-     * lui. En le calculant au quart de résolution on retombe à 55,9, soit le prix de ne pas l'avoir :
-     * le flou est par nature basse fréquence, le sous-échantillonner ne se voit quasiment pas.
-     */
-    private static final int DEFAULT_FX = Rebirth.FX_SHADOWS | Rebirth.FX_FOG | Rebirth.FX_BLOOM;
+    private static final List<TouchKey> TOUCH = List.of(
+            TouchKey.action(Button.FIRE, "FIRE"),
+            TouchKey.action(Button.L, "< STRAFE"),
+            TouchKey.action(Button.R, "STRAFE >"),
+            TouchKey.top(Button.START, "MENU", TouchKey.Place.TOP_RIGHT));
 
-    /** Bloom calculé au quart de résolution : même rendu, coût quasi nul (cf. ci-dessus). */
+    /** Bloom calculé au quart de résolution : le flou est basse fréquence, ça ne se voit pas. */
     private static final float DEFAULT_BLOOM_DOWNSAMPLE = 4f;
 
-    public RebirthActivity() {
-        appClass = "gloom.rebirth.Rebirth";
-        eglBitsPerPixel = 24;
-        eglAlphaBits = 0;
-        eglDepthBits = 16;
-        eglSamples = 0;
-        eglStencilBits = 0;
-        frameRate = -1;                       // pas de bridage : on veut mesurer ce que la machine donne
-        mouseEventsEnabled = false;           // les commandes passent par l'overlay tactile
-        joystickEventsEnabled = false;
-        keyEventsEnabled = false;
-        screenShowTitle = false;
-        screenFullScreen = true;
-        exitDialogTitle = "Quitter Gloom Rebirth ?";
-        exitDialogMessage = "";
-    }
+    private GameScreen screen;
+    private Rebirth game;
 
     @Override
     public void onCreate(Bundle state) {
-        // disquettes déjà installées par SetupActivity : on les monte sans rien demander
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // disquettes déjà installées par SetupActivity : on les monte sans rien demander ; les
+        // préférences (Options) s'écrivent dans le stockage privé
         System.setProperty("gloom.adf", new File(getFilesDir(), "adf").getAbsolutePath());
         System.setProperty("user.home", getFilesDir().getAbsolutePath());
         Boot.ensure(DiskFetch.SILENT);
-        Rebirth.fxMask = getIntent().getIntExtra("fx", DEFAULT_FX);
-        Rebirth.logFps = getIntent().getBooleanExtra("fps", false);
+        Rebirth.fxMask = getIntent().getIntExtra("fx", Rebirth.FX_FOG | Rebirth.FX_BLOOM);
         Rebirth.bench = getIntent().getBooleanExtra("bench", false);
         Rebirth.bloomDownsample = getIntent().getFloatExtra("bd", DEFAULT_BLOOM_DOWNSAMPLE);
         Rebirth.maxLevelLights = getIntent().getIntExtra("lights", -1);
         Rebirth.bloomIntensity = getIntent().getFloatExtra("bi", Rebirth.bloomIntensity);
         Rebirth.bloomExposure = getIntent().getFloatExtra("be", Rebirth.bloomExposure);
 
-        super.onCreate(state);                // crée le contexte GL et instancie Rebirth
+        game = new Rebirth(Options.load(), () -> runOnUiThread(this::finishAndRemoveTask));
+        screen = new GameScreen(this, game, new Geometry(Rebirth.VIEW_W, Rebirth.VIEW_H, 1), TOUCH);
+        screen.settings().threeD(true);
+        game.settings(screen.settings());
+        // glisser sur l'image : un quart de tour par demi-largeur d'écran
+        game.touch(screen.mouse(), 355.0 / (getResources().getDisplayMetrics().widthPixels / 2.0));
+        // clavier physique : Espace/Entrée tirent, W/S avancent/reculent, A/D font un pas de côté
+        screen.input().bind(KeyEvent.KEYCODE_SPACE, Button.FIRE).bind(KeyEvent.KEYCODE_ENTER, Button.FIRE)
+                .bind(KeyEvent.KEYCODE_W, Button.UP).bind(KeyEvent.KEYCODE_S, Button.DOWN)
+                .bind(KeyEvent.KEYCODE_A, Button.L).bind(KeyEvent.KEYCODE_D, Button.R)
+                .bind(KeyEvent.KEYCODE_ESCAPE, Button.START);
+        setContentView(screen.view());
+        immersive();
+    }
 
-        // Banc d'essai : rendre a une resolution PLUS BASSE, le compositeur reetire a l'ecran.
-        // C'est le levier le plus direct quand le cout est par pixel (2,6 Mpx sur cet ecran).
-        float rs = getIntent().getFloatExtra("rs", 1f);
-        if (rs > 0f && rs < 0.999f && view != null) {
-            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            view.getHolder().setFixedSize(Math.max(320, (int) (dm.widthPixels * rs)),
-                                          Math.max(240, (int) (dm.heightPixels * rs)));
-        }
+    @Override
+    protected void onPause() {
+        screen.onPause();
+        if (game.audio() instanceof AndroidAudio a) a.pause(true);
+        super.onPause();
+    }
 
-        // commandes tactiles PAR-DESSUS la surface GL
-        Touch3d pad = new Touch3d(this, () -> (app instanceof Rebirth) ? (Rebirth) app : null);
-        addContentView(pad, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (game.audio() instanceof AndroidAudio a) a.pause(false);
+        screen.onResume();
+        immersive();
+    }
+
+    @Override
+    protected void onDestroy() {
+        game.close();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) immersive();
+    }
+
+    /** Retour : referme les options s'il y en a, sinon comme MENU. */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (screen.onBack()) return;
+        game.pressEscape();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (screen.optionsOpen()) return screen.onKey(e);
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e);
+        return screen.onKey(e) || super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        return screen.onMotion(e) || super.dispatchGenericMotionEvent(e);
+    }
+
+    /** Plein écran sans barres système (elles mangeraient la zone des commandes tactiles). */
+    @SuppressWarnings("deprecation")
+    private void immersive() {
+        View d = getWindow().getDecorView();
+        d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 }

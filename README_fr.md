@@ -2,11 +2,11 @@
 
 *[English version](README.md)*
 
-Vue 3D temps réel (jMonkeyEngine) du portage Java de *Gloom* (Black Magic Software, Amiga, 1995).
+Vue 3D temps réel (OpenGL, sur le mode 3D de la bibliothèque commune du studio [amiga-port-kit](https://github.com/guillaumemonet/amiga-port-kit)) du portage Java de *Gloom* (Black Magic Software, Amiga, 1995).
 Elle rejoue **le même jeu porté** que `../gloom-java/` : la simulation reste celle de l'assembleur
 (`Objects`, `Player`, `Events`, `Map`, `host.Game`, `Sfx`/`MedPlayer` — mêmes `Mem.RAM`, mêmes
 listes, même IA) ; seuls l'**affichage et l'entrée** sont remplacés. Le rasteriseur `Render` n'est
-pas appelé : Rebirth lit directement l'état du monde en RAM 68k et le traduit en scène jMonkeyEngine.
+pas appelé : Rebirth lit directement l'état du monde en RAM 68k et le dessine en OpenGL (`Renderer`).
 
 > Porté par **Guillaume Monet**, avec l'assistance de Claude.
 
@@ -61,6 +61,7 @@ Les deux dépôts doivent être **côte à côte** (le build lit `../gloom-java/
 mkdir Gloom && cd Gloom
 git clone https://github.com/guillaumemonet/gloom-java      # moteur fidèle partagé
 git clone https://github.com/guillaumemonet/gloom-rebirth   # ce dépôt
+git clone https://github.com/guillaumemonet/amiga-port-kit ../amiga-port-kit   # bibliothèque commune, compilée avec le jeu
 ```
 
 Les données du jeu sont lues **dans les deux disquettes de Gloom Deluxe** (`.adf`), comme pour
@@ -80,7 +81,7 @@ Depuis `gloom-rebirth/` :
 
 ```bash
 gradle run                        # vue 3D (= gradle rebirth)
-gradle rebirth -Dshot             # capture d'une frame 3D → ../rebirth.png, puis quitte
+gradle rebirth -Dkit.screenshot=rebirth.png   # capture de la 3D (300e image), puis quitte
 gradle releaseZip                 # app native (JRE embarqué) zippée → build/release/
 gradle dumpTextures -Dmap=map1_1  # extrait les textures du niveau → ../rebirth-docs/gloom-rebirth/hd_src/map1/
 cd android && gradle assembleDebug   # APK « Gloom Rebirth » (applicationId gloom.rebirth)
@@ -93,14 +94,20 @@ dans `~/.gloom-java/rebirth.properties` (chemin inchangé, pour garder les régl
 **Carte graphique** : au démarrage, le nom du rendu (`GL_RENDERER`) est affiché dans la console.
 
 **Contrôles** : `W`/`S` avancer/reculer, `A`/`D` pas de côté, `←`/`→` tourner, **souris** mouselook
-(curseur verrouillé), `Ctrl` tirer, `Échap` = menu contextuel (options → menu → quitter).
-Toutes les touches sont **remappables** dans le menu `OPTIONS`.
+(curseur capturé en jeu), `Ctrl`/`Espace`/`Entrée`/clic gauche tirer, `Échap` = menu contextuel (options → menu → quitter).
+Les touches de déplacement et de tir sont **remappables** dans le menu `OPTIONS`. Manette : la croix avance et
+tourne, les gâchettes hautes font des pas de côté, A tire, START/SELECT = `Échap`. Android : le pad tactile du kit
+(croix, FIRE, les deux pas de côté, MENU), et glisser sur l'image tourne la vue.
+
+**Affichage** : la fenêtre du kit — `F10` résolution de la 3D (Amiga 426 × 240, basse, haute, ou celle de l'écran),
+`F11` ou `Alt`+`Entrée` plein écran, `F12` réglages du rendu (shader, lignes de balayage, forme de l'image). L'image
+est en 16/9, les écrans 2D y sont centrés. Réglages gardés dans `~/.amiga-ports/gloom-rebirth/display.properties`.
 
 ### Ce que fait le rendu 3D
 
 | Élément | Traduction 3D |
 |---|---|
-| Murs (zones de la map) | quads extrudés sur `WALL_H`, groupés par texture ; **reconstruits** quand une porte/anim bouge (`wallsHash`) — les portes ont leur propre matériau `PolyOffset` (anti z-fighting) |
+| Murs (zones de la map) | quads extrudés sur `WALL_H`, groupés par texture ; **reconstruits** quand une porte/anim bouge (`wallsHash`) — les portes sont décalées en profondeur (anti z-fighting) |
 | Sol / plafond | vrais plans texturés (plus de perspective logicielle) |
 | Monstres, items, gibs, étincelles | **billboards** face-caméra avec les sprites d'origine, sélection de frame 8 directions conservée (`drawshape_8`), matériau éclairé |
 | `ob_invisible` | les 3 rendus de l'original : normal, **translucide** 50 % (`drawobjtrans` — le ghoul) et **« invisible »** qui n'assombrit que le fond sans montrer sa couleur (`drawobjinvs` — powerup) |
@@ -108,12 +115,12 @@ Toutes les touches sont **remappables** dans le menu `OPTIONS`.
 | Gore au sol (liste `gore`) | quads horizontaux posés sur le sol (décals) |
 | Sang (liste `blood`) | **un seul mesh** de quads face-caméra, colorés par sommet depuis `bl_color` |
 | Balles | sprite + **point light** dynamique (couleur par type d'arme : joueur orangé, ghoul vert, phantom bleu…) |
-| Ambiance | torche portée par le joueur, flash de bouche au tir, textures émissives → point lights, bloom + brouillard + ombres directionnelles |
+| Ambiance | torche portée par le joueur, flash de bouche au tir, textures émissives → point lights, bloom + brouillard (les ombres du soleil de la version jMonkeyEngine ont disparu : en intérieur, elles ne se voyaient guère) |
 | Dégâts / mort | voile rouge plein écran (flash décroissant) |
-| Écrans d'histoire, menus, game over | le framebuffer 2D de `host.Game` uploadé en overlay plein écran (même UI que le portage 2D) |
+| Écrans d'histoire, menus, game over | le framebuffer 2D de `host.Game`, montré par le kit comme une image 2D (même UI que le portage 2D) |
 
 La simulation tourne à **pas de temps fixe** de 1/50 s — le balayage PAL de l'Amiga, logique un pas
-sur deux (accumulateur borné à 6 pas) : le gameplay reste à la vitesse de l'original quel que soit le
+sur deux, au rythme que donne la fenêtre du kit : le gameplay reste à la vitesse de l'original quel que soit le
 framerate d'affichage (60, 144 Hz…). La **vitesse du joueur** seule peut être poussée (`PLAYER SPEED`,
 ×1.0 par défaut) — les monstres et les balles gardent leur vitesse d'origine.
 
@@ -134,8 +141,7 @@ supposent qu'on le lance depuis la racine des assets, d'où les chemins explicit
 
 ### Menu OPTIONS
 
-Persisté dans `~/.gloom-java/rebirth.properties` : résolution, fenêtre/plein écran, vsync (avec
-`APPLY DISPLAY` qui recrée le contexte), FOV, sensibilité souris, vitesse du joueur, **taille des
+Persisté dans `~/.gloom-java/rebirth.properties` : FOV, sensibilité souris, vitesse du joueur, **taille des
 particules** (`PARTICLES`, grossit sang/étincelles/gibs — voir ci-dessous) et remappage des 7 touches.
 
 > **Note de fidélité** — les gouttes de sang font **un pixel** dans le moteur d'origine et les
@@ -150,11 +156,11 @@ particules** (`PARTICLES`, grossit sang/étincelles/gibs — voir ci-dessous) et
 | # | Sous-système | Statut |
 |---|---|---|
 | R1 | Rebirth : géométrie du niveau (murs, sol/plafond, portes animées) | ✅ `gloom.rebirth.Rebirth` — `gradle rebirth` |
-| R2 | Rebirth : billboards (monstres/items/gibs/étincelles) + décals de gore + sang | ✅ `gloom.rebirth.Rebirth` — `gradle rebirth -Dshot` → rebirth.png |
+| R2 | Rebirth : billboards (monstres/items/gibs/étincelles) + décals de gore + sang | ✅ `gloom.rebirth.Rebirth` — `gradle rebirth -Dkit.screenshot=rebirth.png` |
 | R3 | Rebirth : éclairage dynamique + post-effets + mouselook + HUD | ✅ `gloom.rebirth.Rebirth` |
 | R4 | Rebirth : textures HD par épisode (`hd/<épisode>/`) + extraction/upscale | ✅ `gradle dumpTextures` + `scripts/upscale-textures.py` |
 | R6 | Rebirth : panneau HUD + arme à l'écran de Gloom Deluxe (surimpression, pixels nets) | ✅ `gloom.host.Panel`/`Gun` (gloom-java) — `Rebirth.updateDeluxeOverlay` |
-| R5 | Rebirth : menu OPTIONS persisté (affichage, contrôles remappables, confort, particules) | ✅ `gloom.rebirth.Options` — `~/.gloom-java/rebirth.properties` |
+| R5 | Rebirth : menu OPTIONS persisté (contrôles remappables, confort, particules) | ✅ `gloom.rebirth.Options` — `~/.gloom-java/rebirth.properties` |
 
 ---
 

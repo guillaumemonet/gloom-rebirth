@@ -1,40 +1,22 @@
 package gloom.rebirth;
 
-import java.nio.ByteBuffer;
+import java.io.File;
 
 /**
- * Le peu de {@link Rebirth} qui dépend réellement de la plateforme.
+ * Le peu de {@link Rebirth} qui dépend réellement de la plateforme : le son (OpenAL sur desktop,
+ * AudioTrack sur Android), la façon de demander les disquettes, et la lecture des textures HD
+ * (PNG) optionnelles. L'affichage, lui, est celui du kit sur les deux plateformes.
  *
- * La vue 3D est écrite contre {@code jme3-core}, commun au desktop et à Android ; seules TROIS
- * choses sortent de ce cadre et ne compileraient pas sur Android : le verrouillage du curseur
- * (GLFW), la taille réelle du framebuffer (GLFW, pour le plein écran et le DPI) et l'écriture de
- * la capture de diagnostic (AWT/ImageIO). Elles sont rassemblées ici derrière une interface dont
- * l'implémentation desktop ({@code DesktopGlue}) est simplement absente de l'APK.
- *
- * Toutes les méthodes ont un comportement neutre par défaut : sur Android il n'y a pas de curseur
- * à verrouiller, la taille du framebuffer vient de la caméra, et la capture n'a pas lieu d'être.
+ * Toutes les méthodes ont un comportement neutre par défaut ; l'implémentation de la plateforme
+ * est trouvée par réflexion ({@code DesktopGlue}, absente de l'APK, ou {@code AndroidGlue}).
  */
 public interface HostGlue {
 
-    /** Verrouille le curseur dans la fenêtre (souris relative). Sans objet au toucher. */
-    default void grabCursor() {
-    }
+    /** Une image lue : {@code argb} ligne par ligne, du haut vers le bas. */
+    record Picture(int width, int height, int[] argb) { }
 
-    /**
-     * Renseigne la taille RÉELLE du framebuffer dans {@code w[0]}/{@code h[0]}.
-     * @return false si elle est inconnue — l'appelant se rabat alors sur la caméra
-     */
-    default boolean framebufferSize(int[] w, int[] h) {
-        return false;
-    }
-
-    /** Backend audio de la plateforme (OpenAL sur desktop, AudioTrack sur Android). */
+    /** Backend audio de la plateforme. */
     default gloom.AudioBackend createAudio() {
-        return null;
-    }
-
-    /** Nom du rendu OpenGL ({@code GL_RENDERER}, {@code GL_VENDOR}) ; null si inconnu. */
-    default String[] glRendererVendor() {
         return null;
     }
 
@@ -43,11 +25,12 @@ public interface HostGlue {
         return gloom.boot.DiskFetch.SILENT;
     }
 
-    /** Écrit une capture PNG (diagnostic {@code -Dshot} du desktop) ; ailleurs, ne fait rien. */
-    default void writePng(ByteBuffer rgba, int w, int h, String path) {
+    /** Lit un PNG ; null s'il est illisible. */
+    default Picture readPng(File file) {
+        return null;
     }
 
-    /** Implémentation desktop si elle est présente, sinon un jeu de no-ops (Android). */
+    /** Implémentation de la plateforme si elle est présente, sinon un jeu de no-ops. */
     static HostGlue detect() {
         try {
             return load("gloom.rebirth.DesktopGlue");
