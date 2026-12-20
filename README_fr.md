@@ -42,7 +42,7 @@ Gloom/
     ├── src/gloom/rebirth/tools/  ← TextureDump
     ├── scripts/upscale-textures.py
     ├── docs/img/        ← capture du README
-    └── android/         ← APK 3D séparé (RebirthActivity, Touch3d, SetupActivity, AndroidGlue)
+    └── android/         ← APK 3D séparé (RebirthActivity, Touch3d, AndroidGlue ; démarrage : lanceur du kit)
 ```
 
 Ce qui est pris dans `gloom-java` : tout `gloom.*`, `gloom.data.*` et la pile hôte réutilisée
@@ -64,10 +64,12 @@ git clone https://github.com/guillaumemonet/gloom-rebirth   # ce dépôt
 git clone https://github.com/guillaumemonet/amiga-port-kit ../amiga-port-kit   # bibliothèque commune, compilée avec le jeu
 ```
 
-Les données du jeu sont lues **dans les deux disquettes de Gloom Deluxe** (`.adf`), comme pour
-gloom-java : `-Dgloom.adf=<dossier>`, `../adf` (`Gloom/adf`), puis `~/.gloom-java/adf`. Si elles
-manquent, le jeu **propose** de les télécharger depuis
-[Amiga Museum](https://amigamuseum.emu-france.info) — rien sans un oui. L'APK fait de même au
+Les données du jeu sont lues **dans les deux disquettes de Gloom Deluxe** (`.adf`), trouvées par
+la bibliothèque commune des portages (amiga-port-kit, `config_adf.json`) exactement comme pour
+gloom-java, et partagées avec lui (`~/.amiga-ports/gloom/adf`) : `-Dport.adf.dir=<dossier>`,
+`~/.amiga-ports/gloom/adf`, `../adf` (`Gloom/adf`), puis `-Dgloom.adf=<dossier>` et
+`~/.gloom-java/adf`. Si elles manquent, le lanceur **propose** de les importer ou de les télécharger
+depuis [Amiga Museum](https://amigamuseum.emu-france.info) — rien sans un oui. L'APK fait de même au
 premier lancement.
 
 Les textures HD ne sont **pas versionnées** : elles dérivent des textures de Gloom, donc non

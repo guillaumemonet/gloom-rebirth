@@ -20,11 +20,6 @@ public interface HostGlue {
         return null;
     }
 
-    /** Comment demander les disquettes à l'utilisateur (boîte de dialogue desktop ; muet ailleurs). */
-    default gloom.boot.DiskFetch.Ask diskAsk() {
-        return gloom.boot.DiskFetch.SILENT;
-    }
-
     /** Lit un PNG ; null s'il est illisible. */
     default Picture readPng(File file) {
         return null;

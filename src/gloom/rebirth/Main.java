@@ -6,8 +6,8 @@ import fr.eloane.kit.display.desktop.KitWindow;
 import static org.lwjgl.glfw.GLFW.*;
 
 /**
- * Point d'entrée desktop de Gloom Rebirth : les disquettes Gloom Deluxe (trouvées, ou téléchargées
- * avec accord), puis la fenêtre du kit (amiga-port-kit) en mode 3D : F10 résolution de la 3D,
+ * Point d'entrée desktop de Gloom Rebirth : les disquettes Gloom Deluxe (lanceur du kit : logo,
+ * import, téléchargement), puis la fenêtre du kit (amiga-port-kit) en mode 3D : F10 résolution de la 3D,
  * F11 ou Alt+Entrée plein écran, F12 rendu, manettes.
  *
  * Clavier : W/S ou ↑/↓ avancer/reculer, ←/→ tourner, A/D pas de côté, Ctrl/Espace/Entrée tirer,
@@ -20,7 +20,7 @@ public final class Main {
     }
 
     public static void main(String[] args) {
-        if (!gloom.boot.Boot.ensure(HostGlue.detect().diskAsk())) System.exit(0);
+        gloom.host.DesktopBoot.launch();     // disquettes Gloom Deluxe : lanceur du kit (logo, import, téléchargement)
         Options opt = Options.load();        // contrôles et confort (~/.gloom-java/rebirth.properties)
         Options.namer = code -> code >= GLFW_KEY_A && code <= GLFW_KEY_Z || code >= GLFW_KEY_0 && code <= GLFW_KEY_9
                 ? glfwGetKeyName(code, 0) : null;

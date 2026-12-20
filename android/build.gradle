@@ -7,10 +7,10 @@ plugins {
  * amiga-port-kit), en APK séparé du portage 2D.
  *
  * Rien n'est dupliqué : on compile
- *   - src/main/java                              → RebirthActivity, SetupActivity, AndroidGlue
+ *   - src/main/java                              → RebirthActivity, AndroidGlue (démarrage : PortLauncherActivity du kit)
  *   - ../src                                     → la vue 3D (gloom.rebirth.*)
  *   - ../../gloom-java/src                       → la simulation du portage fidèle (partagée)
- *   - ../../gloom-java/android/src/...           → AndroidAudio, AndroidAsk (partagés avec l'APK 2D)
+ *   - ../../gloom-java/android/src/...           → (rien d’autre que GloomActivity, exclue)
  *
  *   ../../gloom-java/gradlew -p android assembleDebug
  */
@@ -42,10 +42,10 @@ android {
                     'gloom/host/Main.java',             // lanceur 2D desktop (GLFW)
                     'gloom/host/Display.java',          // fenêtre GLFW
                     'gloom/host/DisplayTest.java',
-                    'gloom/host/DesktopAsk.java',       // Swing
+                    'gloom/host/DesktopBoot.java',      // lanceur Swing du kit → PortLauncherActivity
                     'gloom/rebirth/DesktopGlue.java',   // Swing + ImageIO
                     'gloom/rebirth/Main.java',          // fenêtre du kit (GLFW) → RebirthActivity + GameScreen
-                    'gloom/android/GloomActivity.java', // l'APK 2D : on ne garde que AndroidAudio/AssetSetup
+                    'gloom/android/GloomActivity.java', // l'activité de l'APK 2D
             ]
             resources.srcDirs = ["$engine/src"]              // incbin de compilation (tables, sprites)
             resources.includes = ['gloom/data/incbin/*']
@@ -76,27 +76,29 @@ dependencies {
     implementation 'fr.eloane.kit:kit-amiga:0.9.0'              // Crunch-Mania (gloom.Decrunch)
 }
 
-/**
- * L'écran de jeu du kit lit l'identifiant du portage dans assets/config_adf.json (pour ses
- * réglages) ; les disquettes restent à gloom.boot, on n'y met donc que le nom et l'identifiant.
- */
-abstract class PortIdAsset extends DefaultTask {
+/** Copie config_adf.json (racine du dépôt) dans les assets, où le lanceur du kit le lit. */
+abstract class PortConfigAsset extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getConfig()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDir()
 
     @TaskAction
-    void write() {
+    void copy() {
         File out = outputDir.get().asFile
         out.mkdirs()
-        new File(out, 'config_adf.json').setText(
-                '{ "game": "Gloom Rebirth", "id": "gloom-rebirth", "render3d": true, "data": { "required": false, "format": "none" } }\n', 'UTF-8')
+        java.nio.file.Files.copy(config.get().asFile.toPath(), new File(out, 'config_adf.json').toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
-def portIdAsset = tasks.register('portIdAsset', PortIdAsset)
+def portConfigAsset = tasks.register('portConfigAsset', PortConfigAsset) {
+    config = file('../config_adf.json')
+}
 
 androidComponents {
     onVariants(selector().all()) { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(portIdAsset, { it.outputDir })
+        variant.sources.assets?.addGeneratedSourceDirectory(portConfigAsset, { it.outputDir })
     }
 }

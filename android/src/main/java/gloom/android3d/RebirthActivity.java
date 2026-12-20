@@ -7,16 +7,16 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 
-import java.io.File;
 import java.util.List;
 
+import fr.eloane.kit.data.DiskSet;
 import fr.eloane.kit.display.Button;
 import fr.eloane.kit.display.Geometry;
 import fr.eloane.kit.display.TouchKey;
 import fr.eloane.kit.display.android.GameScreen;
+import fr.eloane.kit.launcher.android.PortDisks;
 import gloom.KitAudio;
 import gloom.boot.Boot;
-import gloom.boot.DiskFetch;
 import gloom.rebirth.Options;
 import gloom.rebirth.Rebirth;
 
@@ -51,11 +51,12 @@ public final class RebirthActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        // disquettes déjà installées par SetupActivity : on les monte sans rien demander ; les
-        // préférences (Options) s'écrivent dans le stockage privé
-        System.setProperty("gloom.adf", new File(getFilesDir(), "adf").getAbsolutePath());
+        // disquettes trouvées (ou importées / téléchargées) par le lanceur du kit ; les préférences
+        // (Options) s'écrivent dans le stockage privé
         System.setProperty("user.home", getFilesDir().getAbsolutePath());
-        Boot.ensure(DiskFetch.SILENT);
+        DiskSet disks = PortDisks.get(this);
+        if (disks.isEmpty()) { finishAndRemoveTask(); return; }    // ouverte sans passer par le lanceur
+        Boot.use(disks);
         Rebirth.fxMask = getIntent().getIntExtra("fx", Rebirth.FX_FOG | Rebirth.FX_BLOOM);
         Rebirth.bench = getIntent().getBooleanExtra("bench", false);
         Rebirth.bloomDownsample = getIntent().getFloatExtra("bd", DEFAULT_BLOOM_DOWNSAMPLE);

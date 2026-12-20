@@ -16,11 +16,6 @@ public final class DesktopGlue implements HostGlue {
     }
 
     @Override
-    public gloom.boot.DiskFetch.Ask diskAsk() {
-        return gloom.host.DesktopAsk.INSTANCE;
-    }
-
-    @Override
     public Picture readPng(File file) {
         try {
             BufferedImage img = ImageIO.read(file);
