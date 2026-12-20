@@ -14,7 +14,7 @@ import fr.eloane.kit.display.Button;
 import fr.eloane.kit.display.Geometry;
 import fr.eloane.kit.display.TouchKey;
 import fr.eloane.kit.display.android.GameScreen;
-import gloom.android.AndroidAudio;
+import gloom.KitAudio;
 import gloom.boot.Boot;
 import gloom.boot.DiskFetch;
 import gloom.rebirth.Options;
@@ -81,14 +81,14 @@ public final class RebirthActivity extends Activity {
     @Override
     protected void onPause() {
         screen.onPause();
-        if (game.audio() instanceof AndroidAudio a) a.pause(true);
+        if (game.audio() instanceof KitAudio a) a.pause(true);
         super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (game.audio() instanceof AndroidAudio a) a.pause(false);
+        if (game.audio() instanceof KitAudio a) a.pause(false);
         screen.onResume();
         immersive();
     }

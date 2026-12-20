@@ -41,7 +41,6 @@ android {
                     'gloom/rebirth/tools/**',           // TextureDump (AWT/ImageIO)
                     'gloom/host/Main.java',             // lanceur 2D desktop (GLFW)
                     'gloom/host/Display.java',          // fenêtre GLFW
-                    'gloom/host/Audio.java',            // OpenAL → AndroidAudio
                     'gloom/host/DisplayTest.java',
                     'gloom/host/DesktopAsk.java',       // Swing
                     'gloom/rebirth/DesktopGlue.java',   // Swing + ImageIO
@@ -72,7 +71,9 @@ android {
 
 dependencies {
     // écran de jeu, mode 3D (OpenGL ES), pad tactile, manettes
-    implementation 'fr.eloane.kit:kit-display-android:0.7.0'
+    implementation 'fr.eloane.kit:kit-display-android:0.9.0'
+    implementation 'fr.eloane.kit:kit-audio-android:0.9.0'      // son du moteur (gloom.KitAudio)
+    implementation 'fr.eloane.kit:kit-amiga:0.9.0'              // Crunch-Mania (gloom.Decrunch)
 }
 
 /**

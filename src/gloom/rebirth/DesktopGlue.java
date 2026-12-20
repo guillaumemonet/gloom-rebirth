@@ -5,14 +5,14 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 
 /**
- * Implémentation desktop de {@link HostGlue} : OpenAL pour le son, Swing pour demander les
+ * Implémentation desktop de {@link HostGlue} : le son du kit (OpenAL), Swing pour demander les
  * disquettes, ImageIO pour les PNG. Ce fichier est EXCLU du build Android.
  */
 public final class DesktopGlue implements HostGlue {
 
     @Override
     public gloom.AudioBackend createAudio() {
-        return new gloom.host.Audio();
+        return new gloom.KitAudio(fr.eloane.kit.audio.desktop.DesktopAudio.open());
     }
 
     @Override

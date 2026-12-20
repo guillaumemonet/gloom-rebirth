@@ -6,17 +6,17 @@ import android.graphics.BitmapFactory;
 import java.io.File;
 
 import gloom.AudioBackend;
-import gloom.android.AndroidAudio;
+import gloom.KitAudio;
 
 /**
  * Implémentation Android de {@link HostGlue}, trouvée par réflexion au démarrage de
- * {@link Rebirth} : AudioTrack pour le son, BitmapFactory pour les textures HD.
+ * {@link Rebirth} : le son du kit (AudioTrack), BitmapFactory pour les textures HD.
  */
 public final class AndroidGlue implements HostGlue {
 
     @Override
     public AudioBackend createAudio() {
-        return new AndroidAudio();
+        return new KitAudio(fr.eloane.kit.audio.android.AndroidAudio.open());
     }
 
     @Override

@@ -16,10 +16,6 @@ repositories {
 }
 
 ext {
-    // LWJGL : OpenAL pour le son du moteur partagé (host.Audio) ; la fenêtre (GLFW + OpenGL) vient
-    // du kit, même version que lui
-    lwjglVersion = '3.3.6'
-    lwjglNatives = 'natives-windows'
     // sources du moteur partagé (portage fidèle)
     engineSrc = file('../gloom-java/src')
 }
@@ -27,11 +23,10 @@ ext {
 dependencies {
     // bibliothèque commune des portages (ports/amiga-port-kit) : la fenêtre (OpenGL calé sur
     // l'écran, rendus, plein écran, manettes, souris) et son mode 3D (GlGame)
-    implementation 'fr.eloane.kit:kit-display-desktop:0.7.0'
-
-    implementation platform("org.lwjgl:lwjgl-bom:$lwjglVersion")
-    implementation 'org.lwjgl:lwjgl-openal'
-    runtimeOnly "org.lwjgl:lwjgl-openal::$lwjglNatives"
+    implementation 'fr.eloane.kit:kit-display-desktop:0.9.0'
+    // le moteur partagé utilise le son du kit (gloom.KitAudio) et ses dépackers (gloom.Decrunch)
+    implementation 'fr.eloane.kit:kit-audio-desktop:0.9.0'
+    implementation 'fr.eloane.kit:kit-amiga:0.9.0'
 }
 
 sourceSets {
