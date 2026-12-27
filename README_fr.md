@@ -19,10 +19,10 @@ d'[amiga-port-kit](https://github.com/guillaumemonet/amiga-port-kit).
 |:---:|:---:|
 | ![Couloir](docs/screenshots/corridor.png) | ![Salle](docs/screenshots/room.png) |
 | La torche et les tirs éclairent les murs | Lumières du plafond, un tir qui touche un mur |
-| ![Combat](docs/screenshots/fight.png) | ![Portes](docs/screenshots/turn.png) |
-| Ombres des murs à la lumière des tirs | Relief sur les textures d'origine |
+| ![Combat](docs/screenshots/fight.png) | ![Android](docs/screenshots/android.png) |
+| Ombres des murs à la lumière des tirs | Android : le pad tactile Amiga 1200, 60 images par seconde |
 
-*Ces images sont tirées de ce projet en fonctionnement, avec les textures d'origine. Le nom, le titre, les
+*Ces images sont tirées de ce projet en fonctionnement, avec les textures d'origine (sur PC, et sur un téléphone pour la dernière). Le nom, le titre, les
 graphismes et tous les éléments d'origine de Gloom restent la propriété de leurs auteurs et ayants droit
 respectifs.*
 

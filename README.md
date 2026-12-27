@@ -19,10 +19,10 @@ shadows, relief on the textures and glow, through the 3D mode of
 |:---:|:---:|
 | ![Corridor](docs/screenshots/corridor.png) | ![Room](docs/screenshots/room.png) |
 | The torch and the shots light the walls | Ceiling lights, a shot hitting a wall |
-| ![Fight](docs/screenshots/fight.png) | ![Doors](docs/screenshots/turn.png) |
-| Shadows of the walls in the light of the shots | Relief on the original textures |
+| ![Fight](docs/screenshots/fight.png) | ![Android](docs/screenshots/android.png) |
+| Shadows of the walls in the light of the shots | Android: the Amiga 1200 touch pad, 60 pictures a second |
 
-*These pictures are taken from this project running, with the original textures. The Gloom name, title, graphics
+*These pictures are taken from this project running, with the original textures (on PC, and on a phone for the last one). The Gloom name, title, graphics
 and all original assets remain the property of their respective authors and rights holders.*
 
 ## Playing
