@@ -91,7 +91,7 @@ cd ports/gloom-java/gloom-rebirth
 | Échap | menu pendant la partie : options, retour au titre, quitter |
 | F10 | résolution de l'image 3D (Amiga 426 × 240, basse, haute, celle de l'écran) |
 | F11 ou Alt+Entrée | plein écran |
-| F12 | réglages du rendu |
+| F12 | rendu suivant de l'image : pixels nets, lissé, scanlines, écran cathodique |
 
 Les touches de déplacement et de tir se changent dans le menu **OPTIONS**. Les manettes marchent dès qu'elles sont
 branchées : croix pour marcher et tourner, gâchettes hautes pour les pas de côté, A pour tirer, Start ou Select pour
@@ -124,10 +124,12 @@ local à partir de vos propres disquettes, avec les outils de développement, ho
 | Monstres, objets, débris, étincelles | les sprites d'origine, face à la caméra, avec les 8 directions de l'original, éclairés comme les murs ; les rendus translucide et « invisible » et les lunettes thermiques sont conservés |
 | Lumières | jusqu'à 24 lumières ponctuelles : devant les murs lumineux du niveau (certaines vacillent), la torche portée par le joueur, l'éclair du tir, chaque projectile |
 | Ombres | ombres douces des murs et des monstres pour chaque lumière, calculées sur la carte (2,5D) et envoyées à la carte graphique sous forme de texture |
+| Textures | les textures d'origine en 64 × 64, dessinées en pixels nets comme sur l'Amiga ; les textures HD, si elles sont présentes, lissées avec des mipmaps |
 | Relief | cartes de normales et brillance tirées des textures d'origine |
 | Halos, brouillard | les textures lumineuses et les tirs rayonnent (bloom) ; brouillard avec la distance ; rendu des tons de type cinéma |
 | Effets de l'original | voile rouge quand on est touché, effet de pixels des téléporteurs et de la sortie de niveau, panneau et arme de Gloom Deluxe par-dessus l'image |
 | Menus, écrans d'histoire | les écrans 2D de gloom-java, centrés dans l'image |
+| Résolution et rendu | la 3D est dessinée à la résolution choisie (F10), puis passe par le rendu du studio (F12) : pixels nets, lissé, scanlines sur les lignes Amiga, écran cathodique bombé |
 
 Le rasteriseur 2D de gloom-java tourne aussi à chaque pas, hors écran, parce que certains effets du jeu (le sang
 projeté sur la vue) y tirent leurs nombres aléatoires : le jeu reste exactement le même que dans la version 2D.

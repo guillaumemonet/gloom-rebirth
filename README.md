@@ -88,7 +88,7 @@ cd ports/gloom-java/gloom-rebirth
 | Escape | menu during play: options, back to the title, quit |
 | F10 | resolution of the 3D picture (Amiga 426 × 240, low, high, the screen's own) |
 | F11 or Alt+Enter | full screen |
-| F12 | rendering settings |
+| F12 | next rendering of the picture: sharp pixels, smooth, scanlines, CRT screen |
 
 The movement and fire keys can be changed in the **OPTIONS** menu. Gamepads work as they are plugged in: D-pad to
 walk and turn, shoulder buttons to strafe, A to fire, Start or Select for the menu. On Android: the kit's touch pad
@@ -119,10 +119,12 @@ development tools, outside this repository.
 | Monsters, objects, gibs, sparks | the original sprites, facing the camera, with the 8 directions of the original, lit like the walls; the translucent and "invisible" renderings and the thermal goggles are kept |
 | Lights | up to 24 point lights: in front of the luminous walls of the level (some flicker), the torch carried by the player, the muzzle flash, each shot |
 | Shadows | soft shadows of the walls and the monsters for each light, computed on the map (2.5D) and sent to the graphics card as a texture |
+| Textures | the original 64 × 64 textures drawn as sharp pixels, like the Amiga; HD textures, when present, smoothed with mipmaps |
 | Relief | normal maps and shininess derived from the original textures |
 | Glow, fog | luminous textures and shots glow (bloom); fog with the distance; filmic tone mapping |
 | Effects of the original | red veil when hit, pixel effect of the teleporters and the level exit, the Gloom Deluxe panel and gun over the picture |
 | Menus, story screens | the 2D screens of gloom-java, centred in the picture |
+| Resolution and rendering | the 3D is drawn at the chosen resolution (F10), then goes through the studio's rendering (F12): sharp pixels, smooth, scanlines on the Amiga lines, curved CRT screen |
 
 The 2D rasteriser of gloom-java also runs at every step, off screen, because some effects of the game (the blood
 splashed on the view) draw their random numbers there: the game stays exactly the same as in the 2D version.
