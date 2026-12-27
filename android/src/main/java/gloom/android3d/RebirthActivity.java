@@ -57,7 +57,7 @@ public final class RebirthActivity extends Activity {
         DiskSet disks = PortDisks.get(this);
         if (disks.isEmpty()) { finishAndRemoveTask(); return; }    // ouverte sans passer par le lanceur
         Boot.use(disks);
-        Rebirth.fxMask = getIntent().getIntExtra("fx", Rebirth.FX_FOG | Rebirth.FX_BLOOM);
+        Rebirth.fxMask = getIntent().getIntExtra("fx", Rebirth.FX_FOG | Rebirth.FX_BLOOM | Rebirth.FX_SHADOWS | Rebirth.FX_RELIEF);
         Rebirth.bench = getIntent().getBooleanExtra("bench", false);
         Rebirth.bloomDownsample = getIntent().getFloatExtra("bd", DEFAULT_BLOOM_DOWNSAMPLE);
         Rebirth.maxLevelLights = getIntent().getIntExtra("lights", -1);

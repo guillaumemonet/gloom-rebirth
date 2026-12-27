@@ -9,23 +9,31 @@ import fr.eloane.kit.display.Mouse;
 import fr.eloane.kit.display.Pad;
 
 import gloom.Assets;
-import gloom.Defs;
-import gloom.Mem;
-import gloom.Objects;
-import gloom.Sfx;
-import gloom.Vars;
-import gloom.data.ObjInfo;
-import gloom.data.Tables;
+import gloom.engine.Blood;
+import gloom.engine.Draw;
+import gloom.engine.Fixed;
+import gloom.engine.Gore;
+import gloom.engine.Logic;
+import gloom.engine.Messages;
+import gloom.engine.Obj;
+import gloom.engine.Sound;
+import gloom.engine.TexRef;
+import gloom.engine.World;
+import gloom.engine.Zone;
+import gloom.host.Anim;
 import gloom.host.Font;
 import gloom.host.Game;
 import gloom.host.LevelScene;
+import gloom.host.Screen;
 import gloom.host.Splat;
+import gloom.res.AnimSet;
+import gloom.res.Tables;
 
 import java.io.File;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,12 +42,12 @@ import java.util.function.Consumer;
 /**
  * « Gloom Rebirth » — la vue 3D (remaster) du portage Java de Gloom, sur le mode 3D du kit.
  *
- * La SIMULATION 2D portée ({@link LevelScene}, séquencée par {@link Game}) reste l'état
- * autoritaire : on lui envoie les contrôles, on la fait avancer d'un pas (50 par seconde, le VBL
- * PAL), et on lit en retour le joueur (→ caméra), la carte (→ murs, portes animées, sol, plafond)
- * et les objets (→ billboards face caméra, sprites Gloom, lumières des balles). {@link Renderer}
- * dessine le tout en OpenGL à chaque image ; les écrans en 2D (menu, histoire, options, fin)
- * passent par {@link #frame()}.
+ * La SIMULATION portée ({@link LevelScene}, séquencée par {@link Game}) reste l'état autoritaire : on
+ * lui envoie les contrôles, on la fait avancer d'un pas (50 par seconde, le VBL PAL), et on lit en
+ * retour le joueur (→ caméra), les polygones (→ murs, portes, sol, plafond, voir {@link LevelView}),
+ * et les objets (→ billboards, lumières des balles, ombres des monstres). {@link Renderer} dessine le
+ * tout en OpenGL à chaque image ; les écrans en 2D (menu, histoire, options, fin) passent par
+ * {@link #frame()}.
  *
  * L'image a le format 16/9 ; les écrans 2D de 320 × 240 y sont centrés. Taille de la fenêtre,
  * plein écran, résolution de la 3D et rendu sont ceux du kit (F10, F11, F12).
@@ -49,23 +57,27 @@ public final class Rebirth implements GlGame {
     /** L'image du jeu : 16/9, à la hauteur des écrans 2D. */
     public static final int VIEW_W = 426, VIEW_H = 240;
 
-    private static final float S = 1f / 64f;          // échelle gloom → monde 3D
-    private static final float WALL_H = 256f * S;
+    private static final float S = LevelView.S;
+    private static final float WALL_H = LevelView.WALL_H;
     private static final int FB_W = 320, FB_H = 240;  // taille du framebuffer 2D de Game
     // surimpression Gloom Deluxe (panneau HUD + arme) : toute l'image, fond transparent
     private static final int OV_W = VIEW_W, OV_H = VIEW_H;
     /** Taille d'une goutte de sang, en unités gloom (le 2D n'en dessine qu'UN pixel). */
     private static final float BLOOD_UNITS = 6f;
-    private static final int BULLET_LIGHTS = 6;
+    private static final int BULLET_LIGHTS = 6, LEVEL_LIGHTS = 16;
     private static final int KEY_ESCAPE = 256, KEY_KP_ENTER = 335;
+    /** Ombrage ambiant : distance aux murs prise en compte, en unités 3D. */
+    private static final float AO_RANGE = 90f * S;
+    /** -Drebirth.debug=true : mesures en console. */
+    private static final boolean DEBUG = Boolean.getBoolean("rebirth.debug");
 
     // ------------------------------------------------------------------ réglages des hôtes
 
     /** Effets activables séparément (masque), pour pouvoir mesurer leur coût un à un. */
-    public static final int FX_FOG = 2, FX_BLOOM = 4;
-    public static int fxMask = FX_FOG | FX_BLOOM;
+    public static final int FX_FOG = 2, FX_BLOOM = 4, FX_SHADOWS = 8, FX_RELIEF = 16;
+    public static int fxMask = FX_FOG | FX_BLOOM | FX_SHADOWS | FX_RELIEF;
     /** Réglages du bloom — le desktop les veut francs, un écran de téléphone beaucoup moins. */
-    public static float bloomIntensity = 1.3f, bloomExposure = 2.2f, bloomDownsample = 1f;
+    public static float bloomIntensity = 0.9f, bloomExposure = 2.4f, bloomDownsample = 2f;
     /**
      * Mode BANC D'ESSAI : démarre directement dans le niveau (sans intro ni menu) et GÈLE la
      * simulation, pour comparer des réglages de rendu sur une scène identique.
@@ -82,8 +94,8 @@ public final class Rebirth implements GlGame {
     private final Renderer renderer = new Renderer();
     private final Renderer.Scene view = new Renderer.Scene();
     /**
-     * La vérification (-Dkit.screenshot) : directement dans le niveau, avec un ennemi devant ;
-     * -Drebirth.menu=true garde le menu titre.
+     * La vérification (-Dkit.screenshot) : directement dans le niveau ; -Drebirth.menu=true garde
+     * le menu titre.
      */
     private final boolean verifying = System.getProperty("kit.screenshot") != null
             && !Boolean.getBoolean("rebirth.menu");
@@ -100,27 +112,30 @@ public final class Rebirth implements GlGame {
     private boolean pOptU, pOptD, pOptL, pOptR, pOptF, prevEsc;
     private File hdAltRoot;                                          // 2e racine HD (hors dépôt)
     private String hdEpisode = "";                                   // épisode courant (dossier HD : hd/<épisode>/)
-    private int playerBaseMovspeed = 13;                             // ob_movspeed par défaut du joueur
+    private int playerBaseMovspeed = 13;                             // vitesse du joueur d'origine
     private int frame;
 
     private final List<Renderer.Light> levelLights = new ArrayList<>();
+    private final List<float[]> levelLightBase = new ArrayList<>();  // couleur d'origine (scintillement)
     private final Renderer.Light torch = new Renderer.Light(), muzzle = new Renderer.Light();
     private final Renderer.Light[] bulletLights = new Renderer.Light[BULLET_LIGHTS];
     private float flash;
     private boolean prevFire;
     private float redFlash;
 
-    private final Set<Integer> doorZones = new HashSet<>();          // zones-portes (mobiles) → décalage de profondeur
-    private final Map<Integer, Renderer.Tex> wallTexCache = new HashMap<>();
-    private final Map<Integer, Renderer.Tex> spriteCache = new HashMap<>();
-    private final List<Renderer.Tex> otherTex = new ArrayList<>();   // sol, plafond
-    private final Map<Integer, float[]> texLight = new HashMap<>();  // texNum → {r,g,b} si texture émissive
-    private final Set<Integer> seeThroughTex = new HashSet<>();      // textures à colonnes ajourées
-    private final Map<Integer, Integer> wallTexBase = new HashMap<>();   // texNum → pointeur pixels au build
-    private final Map<Integer, Integer> slotOfBase = new HashMap<>();    // pointeur initial → slot d'anim (HD)
+    private final Map<TexRef, Renderer.Material> wallMats = new IdentityHashMap<>();
+    private final Map<TexRef, LevelView.Image> wallImages = new IdentityHashMap<>();
+    private final Map<AnimSet.Frame, Renderer.Tex> spriteCache = new IdentityHashMap<>();
+    private final List<Renderer.Material> otherMats = new ArrayList<>();   // sol, plafond
+    private Map<TexRef, Integer> animSlots = new IdentityHashMap<>();
     private long lastWallsHash, lastGoreHash;
+    private final List<Shadows.Segment> occluders = new ArrayList<>();
+    private final List<Shadows.Caster> casters = new ArrayList<>();
+    private final Shadows shadows = new Shadows(Renderer.SHADOW_ROWS);
+    private float minX, maxX, minZ, maxZ;                           // emprise du niveau (unités 3D)
+    private Renderer.Material floorMat, roofMat;
     private final List<Renderer.Sprite> spritePool = new ArrayList<>();
-    private int deluxeFb;
+    private final int[] deluxeFb = new int[OV_W * OV_H];
     private final int[] overlay = new int[OV_W * OV_H];
     private final int[] storyRgb = new int[VIEW_W * VIEW_H];
 
@@ -147,20 +162,31 @@ public final class Rebirth implements GlGame {
         this.opt = opt;
         this.onQuit = onQuit;
         for (int i = 0; i < BULLET_LIGHTS; i++) bulletLights[i] = new Renderer.Light();
+        view.shadows = shadows;
         // hd/ n'est pas versionné (dérivé d'assets non redistribuables) : il peut aussi vivre hors du
         // dépôt, dans ../rebirth-docs/gloom-rebirth/hd/ (ou là où pointe -Dgloom.hdroot).
         String hdRoot = System.getProperty("gloom.hdroot", "../rebirth-docs/gloom-rebirth");
         if (new File(hdRoot, "hd").isDirectory()) hdAltRoot = new File(hdRoot);
-        view.eyeY = 110f * S;
-        if (!verifying) initAudio();                    // SFX (Paula → OpenAL) + musique MED
-        if (gloom.host.Panel.available() || gloom.host.Gun.available()) deluxeFb = Mem.alloc(OV_W * OV_H * 2);
+        if (!verifying) initAudio();                    // SFX (Paula) + musique MED
 
         menu = new gloom.host.Menu();
         if (verifying || bench) {                       // démarre direct dans le niveau, sans intro
             startGame(0);
             for (int i = 0; i < 60 && game.phase != Game.Phase.PLAYING; i++) { game.update(false); game.update(true); }
             if (game.scene != null) { scene = lastScene = game.scene; loadLevelGeometry(); }
-            if (verifying && scene != null) spawnDemoEnemy();
+            // quelques pas avant la capture, avec une commande tenue : -Drebirth.input=tourner,avancer,tir
+            int warm = Integer.getInteger("rebirth.warmup", 0);
+            String[] in = System.getProperty("rebirth.input", "0,0,0").split(",");
+            int jx = Integer.parseInt(in[0].trim()), jy = Integer.parseInt(in[1].trim());
+            boolean fireIn = Integer.parseInt(in[2].trim()) != 0;
+            for (int i = 0; i < warm && scene != null; i++) {
+                game.scene.setInput(jx, jy, fireIn && (i / 6) % 2 == 0 ? -1 : 0, 0);
+                kFire = fireIn && (i / 6) % 2 == 0;
+                game.update(false);
+                if (game.scene != null) scene = game.scene;
+                stepView();
+            }
+            kFire = false;
         } else {
             menu.init(FB_W, FB_H, true);               // avec l'entrée OPTIONS (mode 3D)
         }
@@ -219,9 +245,9 @@ public final class Rebirth implements GlGame {
 
     private void initAudio() {
         try {
-            Sfx.loadSamples();
+            Sound.load();
             audio = glue.createAudio();
-            Sfx.setSink(audio);
+            Sound.setSink(audio);
             if (audio != null) audio.playMusic(loadModule("sfxs/med1"));
         } catch (Throwable t) {
             System.err.println("[Rebirth] audio indisponible : " + t);
@@ -259,10 +285,13 @@ public final class Rebirth implements GlGame {
     @Override
     public void render(Gl gl, int width, int height, DisplaySettings.Render3D mode) {
         double t = Math.min(1, Math.max(0, (System.nanoTime() - lastStep) / 1e9 * stepsPerSecond));
+        if (bench || verifying) t = 1;
         float aspect = settings != null && settings.aspect() == DisplaySettings.Aspect.TV
                 ? 4f / 3f : VIEW_W / (float) VIEW_H;
         view.fog = (fxMask & FX_FOG) != 0;
         view.bloom = (fxMask & FX_BLOOM) != 0;
+        view.shadowsOn = (fxMask & FX_SHADOWS) != 0;
+        view.relief = (fxMask & FX_RELIEF) != 0;
         view.bloomIntensity = bloomIntensity;
         view.bloomExposure = bloomExposure;
         view.bloomDownsample = bloomDownsample;
@@ -272,12 +301,13 @@ public final class Rebirth implements GlGame {
     /** L'écran 2D de Game ($0RGB, 320 × 240), centré dans l'image 16/9. */
     @Override
     public Frame frame() {
-        int fb = Mem.l(Vars.cop);
+        int[] fb = Screen.fb;
         int left = (VIEW_W - FB_W) / 2;
         for (int y = 0; y < FB_H; y++) {
             int row = y * VIEW_W;
             for (int x = 0; x < FB_W; x++) {
-                int c = Mem.uw(fb + (y * FB_W + x) * 2) & 0x0fff;
+                int i = y * FB_W + x;
+                int c = i < fb.length ? fb[i] & 0x0fff : 0;
                 storyRgb[row + left + x] = (((c >> 8) & 15) * 17 << 16) | (((c >> 4) & 15) * 17 << 8) | ((c & 15) * 17);
             }
         }
@@ -403,33 +433,16 @@ public final class Rebirth implements GlGame {
         playing = game.phase == Game.Phase.PLAYING && game.scene != null;
         if (playing) {
             scene = game.scene;
-            // DÉPLACEMENT JOUEUR plus rapide (seulement lui) : ré-imposé à chaque pas (le respawn
-            // restaure la valeur d'objinfo). La simulation reste à vitesse fidèle.
-            Mem.ww(scene.player + Defs.ob_movspeed, Math.round(playerBaseMovspeed * opt.playerSpeed));
-            // MOUSELOOK : souris droite (DX > 0) → ob_rot augmente → vue tourne à droite.
+            Obj p = scene.player;
+            // DÉPLACEMENT JOUEUR plus rapide (seulement lui) : ré-imposé à chaque pas (la réapparition
+            // remet la valeur d'origine). La simulation reste à vitesse fidèle.
+            p.movw(Math.round(playerBaseMovspeed * opt.playerSpeed));
+            // MOUSELOOK : souris droite (DX > 0) → l'angle augmente → la vue tourne à droite.
             if (mouseDX != 0f) {
-                Mem.wl(scene.player + Defs.ob_rot, Mem.l(scene.player + Defs.ob_rot)
-                        + (int) (mouseDX * opt.mouseSens * 65536f));
+                p.rot += (int) (mouseDX * opt.mouseSens * 65536f);
                 mouseDX = 0f;
             }
-            Mem.wl(Vars.memat, Mem.l(Vars.memory));
-            Objects.calcscene(scene.player);            // vars caméra (sélection de frame 8-dir)
-            updateCamera();
-            long wh = wallsHash();                      // ne reconstruit les murs que si la géométrie/anim change
-            if (wh != lastWallsHash) { lastWallsHash = wh; rebuildWalls(); }
-            updateMuzzle();
-            updateEnemies();
-            updateBulletLights();
-            long gh = goreHash();
-            if (gh != lastGoreHash) { lastGoreHash = gh; renderGore(); }
-            renderBlood();
-            updateOverlay();
-            updateDamageFx();
-            view.lights.clear();
-            view.lights.addAll(levelLights);
-            view.lights.add(torch);
-            view.lights.add(muzzle);
-            for (Renderer.Light l : bulletLights) view.lights.add(l);
+            stepView();
         } else {
             game.render();                              // histoire / game over → framebuffer 2D
             mouseDX = 0f;
@@ -437,10 +450,38 @@ public final class Rebirth implements GlGame {
         }
     }
 
+    /** Après un pas du jeu : la scène 3D suit. */
+    private void stepView() {
+        // Le rendu 2D, comme l'original, décide si une goutte a éclaboussé l'écran ; il tourne donc
+        // aussi, hors de la vue (son image n'est pas montrée).
+        scene.renderer.render(scene.player);
+        updateCamera();
+        long wh = LevelView.wallsHash();                // ne reconstruit les murs que s'ils ont changé
+        if (wh != lastWallsHash) {
+            lastWallsHash = wh;
+            rebuildWalls();
+        }
+        updateMuzzle();
+        updateEnemies();
+        updateBulletLights();
+        long gh = goreHash();
+        if (gh != lastGoreHash) { lastGoreHash = gh; renderGore(); }
+        renderBlood();
+        updateOverlay();
+        updateDamageFx();
+        flickerLevelLights();
+        view.lights.clear();
+        view.lights.addAll(levelLights);
+        view.lights.add(torch);
+        view.lights.add(muzzle);
+        view.lights.addAll(Arrays.asList(bulletLights));
+        computeShadows();
+    }
+
     /** Écran « about » (dessiné dans le framebuffer 2D). */
     private void renderAbout() {
-        int fb = Mem.l(Vars.cop);
-        for (int i = 0; i < FB_W * FB_H; i++) Mem.ww(fb + i * 2, 0);
+        int[] fb = Screen.fb;
+        Arrays.fill(fb, 0, FB_W * FB_H, 0);
         Font.drawCenteredBig(fb, FB_W, FB_H, FB_H / 2 - 46, "GLOOM", 0xf00);
         Font.drawCentered(fb, FB_W, FB_H, FB_H / 2 - 14, "BLACK MAGIC SOFTWARE 1995", 0x0f0);
         Font.drawCentered(fb, FB_W, FB_H, FB_H / 2 - 2, "PORTAGE JAVA - REBIRTH 3D", 0x0ff);
@@ -449,7 +490,7 @@ public final class Rebirth implements GlGame {
     }
 
     // ----------------------------------------------------------------- menu OPTIONS
-    private static final int OPT_ROWS = 12;
+    private static final int OPT_ROWS = 14;
 
     private void updateOptions(boolean fire) {
         boolean u = kFwd, d = kBack, l = kLeft, r = kRight;
@@ -471,8 +512,10 @@ public final class Rebirth implements GlGame {
                         if (right) opt.playerSpeed = Math.min(2.5f, round1(opt.playerSpeed + 0.1f)); }
             case 3 -> { if (left) opt.particleScale = Math.max(0.5f, round2(opt.particleScale - 0.25f));
                         if (right) opt.particleScale = Math.min(4.0f, round2(opt.particleScale + 0.25f)); }
-            case 4, 5, 6, 7, 8, 9, 10 -> { if (act) { awaitingKey = true; awaitRow = row; } }   // remap touche
-            case 11 -> { if (act) { opt.save(); inOptions = false; menu.init(FB_W, FB_H, true); } }  // back
+            case 4 -> { if (left || right || act) fxMask ^= FX_SHADOWS; }
+            case 5 -> { if (left || right || act) fxMask ^= FX_RELIEF; }
+            case 6, 7, 8, 9, 10, 11, 12 -> { if (act) { awaitingKey = true; awaitRow = row; } }   // remap touche
+            case 13 -> { if (act) { opt.save(); inOptions = false; menu.init(FB_W, FB_H, true); } }  // back
         }
     }
 
@@ -480,11 +523,11 @@ public final class Rebirth implements GlGame {
     private static float round2(float v) { return Math.round(v * 100) / 100f; }
 
     private void renderOptions() {
-        int fb = Mem.l(Vars.cop);
-        for (int i = 0; i < FB_W * FB_H; i++) Mem.ww(fb + i * 2, 0);
+        int[] fb = Screen.fb;
+        Arrays.fill(fb, 0, FB_W * FB_H, 0);
         Font.drawCenteredBig(fb, FB_W, FB_H, 6, "OPTIONS", 0x96f);
         String[] rows = optionRows();
-        int y = 34, lh = Font.CH + 5;
+        int y = 30, lh = Font.CH + 4;
         for (int i = 0; i < rows.length; i++) {
             Font.draw(fb, FB_W, FB_H, 22, y, (i == optRow ? ">" : " ") + rows[i], i == optRow ? 0xfff : 0x9bd);
             y += lh;
@@ -499,13 +542,15 @@ public final class Rebirth implements GlGame {
                 "MOUSE SENS    " + String.format(java.util.Locale.US, "%.2f", opt.mouseSens),
                 "PLAYER SPEED  " + String.format(java.util.Locale.US, "%.1f", opt.playerSpeed),
                 "PARTICLES     X" + String.format(java.util.Locale.US, "%.2f", opt.particleScale),
-                keyRow("FORWARD", opt.kForward, 4),
-                keyRow("BACKWARD", opt.kBack, 5),
-                keyRow("TURN LEFT", opt.kLeft, 6),
-                keyRow("TURN RIGHT", opt.kRight, 7),
-                keyRow("STRAFE LEFT", opt.kStrafeL, 8),
-                keyRow("STRAFE RIGHT", opt.kStrafeR, 9),
-                keyRow("FIRE", opt.kFire, 10),
+                "SHADOWS       " + ((fxMask & FX_SHADOWS) != 0 ? "ON" : "OFF"),
+                "RELIEF        " + ((fxMask & FX_RELIEF) != 0 ? "ON" : "OFF"),
+                keyRow("FORWARD", opt.kForward, 6),
+                keyRow("BACKWARD", opt.kBack, 7),
+                keyRow("TURN LEFT", opt.kLeft, 8),
+                keyRow("TURN RIGHT", opt.kRight, 9),
+                keyRow("STRAFE LEFT", opt.kStrafeL, 10),
+                keyRow("STRAFE RIGHT", opt.kStrafeR, 11),
+                keyRow("FIRE", opt.kFire, 12),
                 "[ BACK ]"
         };
     }
@@ -517,42 +562,36 @@ public final class Rebirth implements GlGame {
 
     private void assignKey(int row, int code) {
         switch (row) {
-            case 4 -> opt.kForward = code;  case 5 -> opt.kBack = code;
-            case 6 -> opt.kLeft = code;     case 7 -> opt.kRight = code;
-            case 8 -> opt.kStrafeL = code;  case 9 -> opt.kStrafeR = code;
-            case 10 -> opt.kFire = code;
+            case 6 -> opt.kForward = code;  case 7 -> opt.kBack = code;
+            case 8 -> opt.kLeft = code;     case 9 -> opt.kRight = code;
+            case 10 -> opt.kStrafeL = code; case 11 -> opt.kStrafeR = code;
+            case 12 -> opt.kFire = code;
         }
     }
 
     // ----------------------------------------------------------------- surimpression
 
-    /** true si la surimpression Deluxe remplace le HUD texte (panneau trouvé sur les disquettes). */
-    private boolean deluxeHud() {
-        return gloom.host.Panel.available();
-    }
-
     /**
      * L'arme (projetée avec la focale Deluxe de 160, celle d'un écran 320 × 240), le panneau
      * 320 × 16 centré en bas, ou à défaut le HUD texte ; le message du jeu ; l'éclaboussure de
-     * sang sur la vue (une image, comme dans l'original où la vue est redessinée à chaque tour).
+     * sang sur la vue.
      */
     private void updateOverlay() {
-        int p = scene.player;
-        if (deluxeFb == 0) deluxeFb = Mem.alloc(OV_W * OV_H * 2);
-        int n = OV_W * OV_H;
-        for (int i = 0; i < n; i++) Mem.ww(deluxeFb + i * 2, gloom.host.Anim.TRANSPARENT);
-        if (gloom.host.Gun.available()) gloom.host.Gun.draw(deluxeFb, OV_W, OV_W, OV_H, 160.0, p);
-        if (deluxeHud()) {
-            gloom.host.Panel.draw(deluxeFb, OV_W, (OV_W - 320) / 2, OV_H, p);
+        Obj p = scene.player;
+        int[] fb = deluxeFb;
+        Arrays.fill(fb, Anim.TRANSPARENT);
+        if (gloom.host.Gun.available()) gloom.host.Gun.draw(fb, OV_W, OV_W, OV_H, 160.0, p);
+        if (gloom.host.Panel.available()) {
+            gloom.host.Panel.draw(fb, OV_W, (OV_W - 320) / 2, OV_H, p);
         } else {
             textHud(p);
-            String mess = gloom.Mess.current(p);
-            if (!mess.isEmpty()) Font.drawCentered(deluxeFb, OV_W, OV_H, OV_H / 4 - Font.CH, mess, 0xfff);
+            String mess = Messages.current(p);
+            if (!mess.isEmpty()) Font.drawCentered(fb, OV_W, OV_H, OV_H / 4 - Font.CH, mess, 0xfff);
         }
-        for (int i = 0; i < n; i++) {
-            int c = Mem.uw(deluxeFb + i * 2);
-            if (c == gloom.host.Anim.TRANSPARENT) overlay[i] = 0;
-            else if (c == gloom.host.Anim.SHADOW) overlay[i] = 0x80000000;
+        for (int i = 0; i < fb.length; i++) {
+            int c = fb[i];
+            if (c == Anim.TRANSPARENT) overlay[i] = 0;
+            else if (c == Anim.SHADOW) overlay[i] = 0x80000000;
             else overlay[i] = 0xff000000 | (((c >> 8) & 15) * 17 << 16) | (((c >> 4) & 15) * 17 << 8) | ((c & 15) * 17);
         }
         splat();
@@ -563,23 +602,21 @@ public final class Rebirth implements GlGame {
     }
 
     /** Sans panneau Deluxe : une barre de vie et une ligne de texte en haut à gauche. */
-    private void textHud(int p) {
-        int hp = Math.max(0, Mem.w(p + Defs.ob_hitpoints));
-        int lives = Mem.w(p + Defs.ob_lives);
-        int weapon = Mem.w(p + Defs.ob_weapon) + 1;
+    private void textHud(Obj p) {
+        int hp = Math.max(0, p.hitpoints);
         int colour = hp <= 5 ? 0xf00 : hp <= 12 ? 0xf80 : 0x0f0;
         int bar = Math.min(25, hp) * 4;
         for (int y = 6; y < 12; y++)
-            for (int x = 7; x < 7 + bar; x++) Mem.ww(deluxeFb + (y * OV_W + x) * 2, colour);
-        Font.draw(deluxeFb, OV_W, OV_H, 7, 15, "HP " + hp + "  LIVES " + lives + "  WEAPON " + weapon, 0xc8f);
+            for (int x = 7; x < 7 + bar; x++) deluxeFb[y * OV_W + x] = colour;
+        Font.draw(deluxeFb, OV_W, OV_H, 7, 15, "HP " + hp + "  LIVES " + p.lives + "  WEAPON " + (p.weapon + 1), 0xc8f);
     }
 
     /**
-     * L'éclaboussure : un des 4 glyphes de la fonte, tiré par {@link Splat} sur le second flux RNG,
-     * à sa position dans la vue LOGIQUE (320 × 240), étalée sur toute la largeur et grossie deux fois.
+     * L'éclaboussure : un des 4 glyphes de la fonte, tiré par {@link Splat} sur le second flux
+     * aléatoire, à sa position dans la vue d'origine (320 × 240), étalée sur toute la largeur.
      */
     private void splat() {
-        if (!Splat.take(FB_W, FB_H)) return;
+        if (!Splat.take(scene.renderer, FB_W, scene.renderer.viewHeight())) return;
         byte[] rgba = Font.glyphRGBA(Splat.idx, 0xf00);
         float k = OV_W / (float) FB_W;
         int x0 = Math.round(Splat.x * k), y0 = Math.round(Splat.y * k);
@@ -596,193 +633,244 @@ public final class Rebirth implements GlGame {
     }
 
     /**
-     * Feedback de dégâts (équivalent de redpal, gloom.s:4618) : la simu pose ob_paltimer=2 quand le
-     * joueur encaisse un coup → flash rouge ; à la mort (PV ≤ 0) le rouge reste soutenu.
+     * Les coups encaissés (le flash rouge de la palette d'origine) : le jeu pose un compte à rebours
+     * de palette quand le joueur est touché → voile rouge ; à la mort, le rouge reste.
      */
     private void updateDamageFx() {
-        int p = scene.player;
-        if (Mem.w(p + Defs.ob_paltimer) > 0) redFlash = 0.45f;
+        Obj p = scene.player;
+        if (p.paltimer > 0 && p.palette == gloom.engine.Palettes.RED) redFlash = 0.45f;
         redFlash *= 0.86f;
-        view.red = (Mem.w(p + Defs.ob_hitpoints) <= 0) ? 0.55f : (redFlash < 0.02f ? 0f : redFlash);
+        view.red = p.hitpoints <= 0 ? 0.55f : (redFlash < 0.02f ? 0f : redFlash);
+        view.pixel = p.pixsize;                         // téléport, sortie de niveau
+        if (verifying) view.pixel = Math.max(view.pixel, Integer.getInteger("rebirth.pixel", 0));
     }
 
     // ----------------------------------------------------------------- caméra, lumières
 
     private void updateCamera() {
-        int p = scene.player;
+        Obj p = scene.player;
         // X MIROIR (-) : le repère gloom est gaucher ; sans ce miroir le sens de rotation gauche/droite
         // est inversé à l'écran. On miroir X partout (géométrie, lumières, sprites) → cohérent.
-        float px = -(Mem.l(p + Defs.ob_x) >> 16) * S;
-        float pz = (Mem.l(p + Defs.ob_z) >> 16) * S;
-        float theta = (float) (((Mem.l(p + Defs.ob_rot) >> 16) & 0xff) * Math.PI * 2 / 256);
-        System.arraycopy(view.now, 0, view.before, 0, 3);
+        float px = -p.xw() * S;
+        float pz = p.zw() * S;
+        float theta = (float) ((p.rotw() & 0xff) * Math.PI * 2 / 256);
+        // hauteur de l'œil : celle du rendu d'origine, balancement de la marche compris
+        int bob = Fixed.hi(Fixed.muls(Tables.rot(p.bounce & 255, 1), 20));
+        float eye = -(p.yw() + p.eyey + bob) * S;
+        System.arraycopy(view.now, 0, view.before, 0, 4);
         view.now[0] = px;
         view.now[1] = pz;
         view.now[2] = theta;
+        view.now[3] = eye;
         float dx = view.now[0] - view.before[0], dz = view.now[1] - view.before[1];
         if (!cameraSet || dx * dx + dz * dz > 4f) {     // premier pas, ou téléportation : pas de glissé
-            System.arraycopy(view.now, 0, view.before, 0, 3);
+            System.arraycopy(view.now, 0, view.before, 0, 4);
             cameraSet = true;
         }
         view.fovY = opt.fov;
-        torch.set(px, view.eyeY, pz, 1.6f, 1.6f, 1.6f, 1100f * S);   // la torche suit le joueur
+        // la torche : portée à la main, un peu à droite et sous les yeux, pour que les ombres se voient
+        float fx = (float) -Math.sin(theta), fz = (float) Math.cos(theta);
+        float rx = -fz, rz = fx;
+        torch.set(px + rx * 14f * S + fx * 6f * S, eye - 26f * S, pz + rz * 14f * S + fz * 6f * S,
+                0.9f, 0.85f, 0.75f, 900f * S);
     }
 
-    /** Flash de bouche : relance l'intensité au front montant du tir, puis décroissance rapide. */
+    /** Flamme du tir : relance l'intensité au front montant du tir, puis décroissance rapide. */
     private void updateMuzzle() {
         if (kFire && !prevFire) flash = 1f;
         prevFire = kFire;
         flash *= 0.55f;
         float th = view.now[2];
-        float k = flash * 2.4f;
-        muzzle.set(view.now[0] - (float) Math.sin(th) * 40f * S, view.eyeY, view.now[1] + (float) Math.cos(th) * 40f * S,
-                k, 0.85f * k, 0.55f * k, 900f * S);
+        float k = flash * 3.2f;
+        muzzle.set(view.now[0] - (float) Math.sin(th) * 40f * S, view.now[3] - 20f * S,
+                view.now[1] + (float) Math.cos(th) * 40f * S, k, 0.8f * k, 0.5f * k, 1000f * S);
     }
 
     /**
-     * Balles → lumières dynamiques. Les projectiles sont reconnus par leur ob_shape (= Tables.bulletN) ;
-     * chaque balle proche prend une lumière du pool, le surplus est éteint.
+     * Balles → lumières qui bougent. Les projectiles se reconnaissent à leurs images (celles des
+     * balles) ; chaque balle prend une lumière, le surplus est éteint.
      */
     private void updateBulletLights() {
         int used = 0;
-        int o = Mem.l(Vars.objects);
-        while (Mem.l(o) != 0 && used < bulletLights.length) {
-            if (o != scene.player) {
-                float[] col = bulletColor(Mem.l(o + Defs.ob_shape));
-                if (col != null) {
-                    float bx = -(short) Mem.w(o + Defs.ob_x) * S;   // X miroir, comme la géométrie
-                    float bz = (short) Mem.w(o + Defs.ob_z) * S;
-                    float by = Math.max(0.15f, -(short) Mem.w(o + Defs.ob_y) * S);
-                    bulletLights[used].set(bx, by, bz, col[0] * 2.2f, col[1] * 2.2f, col[2] * 2.2f, 460f * S);
-                    used++;
-                }
-            }
-            o = Mem.l(o);
+        for (Obj o = World.objects.first(); o != null && used < bulletLights.length; o = World.objects.next(o)) {
+            if (o == scene.player) continue;
+            float[] col = bulletColor(o.shape);
+            if (col == null) continue;
+            float bx = -o.xw() * S, bz = o.zw() * S;
+            float by = Math.max(0.15f, -o.yw() * S);
+            bulletLights[used].set(bx, by, bz, col[0] * 2.4f, col[1] * 2.4f, col[2] * 2.4f, 520f * S);
+            used++;
         }
         for (int i = used; i < bulletLights.length; i++) bulletLights[i].set(0, 0, 0, 0, 0, 0, 1);
     }
 
     /** Couleur d'émission selon le sprite de balle (null si l'objet n'est pas un projectile). */
-    private float[] bulletColor(int shape) {
-        if (shape == Tables.bullet1) return new float[]{1f, 0.6f, 0.2f};    // joueur : orangé
-        if (shape == Tables.bullet2) return new float[]{0.4f, 1f, 0.45f};   // ghoul : vert
-        if (shape == Tables.bullet3) return new float[]{0.45f, 0.6f, 1f};   // phantom : bleu
-        if (shape == Tables.bullet4) return new float[]{1f, 0.35f, 0.2f};   // terra : rouge
-        if (shape == Tables.bullet5) return new float[]{1f, 0.5f, 0.1f};    // dragon : feu
+    private static float[] bulletColor(AnimSet shape) {
+        if (shape == null) return null;
+        if (shape == World.bullets[0]) return new float[]{1f, 0.6f, 0.2f};    // joueur : orangé
+        if (shape == World.bullets[1]) return new float[]{0.4f, 1f, 0.45f};   // ghoul : vert
+        if (shape == World.bullets[2]) return new float[]{0.45f, 0.6f, 1f};   // phantom : bleu
+        if (shape == World.bullets[3]) return new float[]{1f, 0.35f, 0.2f};   // terra : rouge
+        if (shape == World.bullets[4]) return new float[]{1f, 0.5f, 0.1f};    // dragon : feu
         return null;
+    }
+
+    private static boolean isSpark(AnimSet shape) {
+        for (AnimSet s : World.sparks) if (s == shape) return true;
+        return false;
+    }
+
+    /** Quelques lampes du niveau grésillent, chacune à son rythme. */
+    private void flickerLevelLights() {
+        for (int i = 0; i < levelLights.size(); i++) {
+            float[] c = levelLightBase.get(i);
+            float k = 1f;
+            if (i % 4 == 1) {
+                double t = frame * 0.11 + i * 1.7;
+                k = (float) (0.88 + 0.08 * Math.sin(t) + 0.04 * Math.sin(t * 3.3 + i));
+                if (((frame + i * 37) % 173) < 3) k *= 0.35f;   // une coupure brève de temps en temps
+            }
+            levelLights.get(i).set(c[0], c[1], c[2], c[3] * k, c[4] * k, c[5] * k, c[6]);
+        }
+    }
+
+    /** Les ombres de ce pas : une ligne par lumière allumée, murs (dont les portes) et monstres. */
+    private void computeShadows() {
+        long t0 = DEBUG ? System.nanoTime() : 0;
+        int row = 0;
+        for (Renderer.Light l : view.lights) {
+            l.shadowRow = -1;
+            if (!l.on() || row >= Renderer.SHADOW_ROWS) continue;
+            shadows.compute(row, l.x, l.z, l.radius, occluders, casters);
+            l.shadowRow = row++;
+        }
+        for (int r = row; r < Renderer.SHADOW_ROWS; r++) shadows.clear(r);
+        view.shadowRev++;
+        if (DEBUG && frame % 50 == 0)
+            System.out.printf("[Rebirth] ombres : %d lumières, %d murs, %d monstres, %.2f ms%n", row, occluders.size(),
+                    casters.size(), (System.nanoTime() - t0) / 1e6);
     }
 
     // ----------------------------------------------------------------- objets (billboards)
 
     private void updateEnemies() {
         view.sprites.clear();
+        casters.clear();
         int used = 0;
-        int o = Mem.l(Vars.objects);
-        while (Mem.l(o) != 0) {
-            if (o != scene.player) {
-                while (used >= spritePool.size()) spritePool.add(new Renderer.Sprite());
-                Renderer.Sprite sp = spritePool.get(used);
-                if (placeBillboard(sp, o)) { view.sprites.add(sp); used++; }
-            }
-            o = Mem.l(o);
+        for (Obj o = World.objects.first(); o != null; o = World.objects.next(o)) {
+            if (o == scene.player) continue;
+            while (used >= spritePool.size()) spritePool.add(new Renderer.Sprite());
+            Renderer.Sprite sp = spritePool.get(used);
+            if (placeBillboard(sp, o)) { view.sprites.add(sp); used++; }
         }
     }
 
-    private boolean placeBillboard(Renderer.Sprite sp, int obj) {
-        int shape = Mem.l(obj + Defs.ob_shape);
-        if (shape == 0) return false;
-        int fb = shape + currentFrame(obj, shape);
-        int yh = (short) Mem.w(fb + 2);
-        int w = Mem.uw(fb + 4), h = Mem.uw(fb + 6);
+    private boolean placeBillboard(Renderer.Sprite sp, Obj o) {
+        if (o.shape == null || o.render == Draw.NONE) return false;
+        AnimSet.Frame f = currentFrame(o);
+        if (f == null) return false;
+        int w = f.w & 0xffff, h = f.h & 0xffff;
         if (w <= 0 || h <= 0 || w > 256 || h > 256) return false;
-        // échelle : drawshape_1 = $200 FIXE ; drawshape_1sc (gibs) ET drawshape_8 = ob_scale
-        int render = Mem.l(obj + Defs.ob_render);
-        int scale = (render == Objects.R_DRAWSHAPE_1) ? 0x200 : Mem.uw(obj + Defs.ob_scale);
+        // échelle : une image = $200 fixe ; les morceaux (une image mise à l'échelle) et les 8 directions = ob_scale
+        int scale = o.render == Draw.SHAPE_1 ? 0x200 : o.scale & 0xffff;
         if (scale <= 0) scale = 0x200;
-        // étincelles d'impact et gibs : quelques pixels à l'origine, illisibles en 3D → grossis (option)
-        int logic = Mem.l(obj + Defs.ob_logic);
-        if (logic == Objects.L_SPARKS || logic == Objects.L_CHUNK)
-            scale = Math.max(1, Math.round(scale * opt.particleScale));
-        // ob_invisible → shaperender : 0 = normal, < 0 = translucide, > 0 = « invisible »
-        int inv = (short) Mem.w(obj + Defs.ob_invisible);
+        // étincelles d'impact et morceaux : quelques pixels à l'origine, illisibles en 3D → grossis (option)
+        boolean particle = o.logic == Logic.SPARKS || o.logic == Logic.CHUNK;
+        if (particle) scale = Math.max(1, Math.round(scale * opt.particleScale));
+        // invisible : 0 = normal, < 0 = translucide, > 0 = « invisible » (on voit au travers, assombri)
+        int inv = o.invisible;
         sp.mode = inv == 0 ? Renderer.NORM : (inv < 0 ? Renderer.TRANS : Renderer.INVS);
-        sp.tex = spriteCache.computeIfAbsent(fb, k -> spriteTexture(fb));
+        boolean bullet = bulletColor(o.shape) != null || isSpark(o.shape);
+        if (bullet && sp.mode == Renderer.NORM) sp.mode = Renderer.GLOW;
+        sp.tex = spriteCache.computeIfAbsent(f, k -> Materials.colour(LevelView.sprite(k), true, false, false));
         sp.w = w * scale / 256f * S;
         sp.h = h * scale / 256f * S;
-        float ox = (short) Mem.w(obj + Defs.ob_x), oy = (short) Mem.w(obj + Defs.ob_y), oz = (short) Mem.w(obj + Defs.ob_z);
+        float ox = o.xw(), oy = o.yw(), oz = o.zw();
         // ancre : le pixel (xh,yh) du sprite est posé sur (ox,oy) ; un sprite qui traverserait le sol
         // (plan réel en 3D) est remonté pour reposer dessus
-        float centerY = -(oy + (h * 0.5f - yh) * scale / 256f) * S;
+        float centerY = -(oy + (h * 0.5f - f.yhandle) * scale / 256f) * S;
         if (centerY - sp.h / 2f < 0f) centerY = sp.h / 2f;
         sp.x = -ox * S;
         sp.y = centerY;
         sp.z = oz * S;
-        // VISION THERMIQUE : le 2D ne l'applique qu'au rendu NORMAL (drawobjnorm)
-        sp.thermo = (short) Mem.w(Vars.thermo) != 0 && sp.mode == Renderer.NORM;
+        // vision thermique : le 2D ne l'applique qu'au rendu normal
+        sp.thermo = scene.player.thermo != 0 && sp.mode == Renderer.NORM;
+        // les monstres (et les objets assez grands) font de l'ombre
+        if (!bullet && !particle && sp.mode != Renderer.INVS && sp.h > 0.4f)
+            casters.add(new Shadows.Caster(sp.x, sp.z, sp.w * 0.32f, centerY + sp.h / 2f));
         return true;
     }
 
-    /** Réplique la sélection de frame (drawshape_8 : 8 directions + anim ; sinon 1 frame). */
-    private int currentFrame(int obj, int shape) {
+    /** L'image à montrer : la direction vue de la caméra pour les objets à 8 directions. */
+    private AnimSet.Frame currentFrame(Obj o) {
         int idx;
-        if (Mem.l(obj + Defs.ob_render) == Objects.R_DRAWSHAPE_8) {
-            int ang = Objects.calcangle2(obj);
-            int dir = (((ang + 16) - (Mem.uw(obj + Defs.ob_rot) & 0xffff)) & 0xffff) >>> 5 & 7;
-            idx = dir | ((Mem.uw(obj + Defs.ob_frame) << 3) & 0xffff);
+        if (o.render == Draw.SHAPE_8) {
+            Obj p = scene.player;
+            int ang = Tables.angle((short) (p.xw() - o.xw()), (short) (p.zw() - o.zw())) & 0xff;
+            int dir = (((ang + 16) - (o.rotw() & 0xffff)) & 0xffff) >>> 5 & 7;
+            idx = dir | ((o.framew() << 3) & 0xffff);
         } else {
-            idx = Mem.w(obj + Defs.ob_frame);
+            idx = o.framew();
         }
-        return Mem.l(shape + 12 + idx * 4);
+        AnimSet.Frame[] fr = o.shape.frame;
+        return idx >= 0 && idx < fr.length ? fr[idx] : null;
     }
 
-    /**
-     * Décals de gore au sol (liste Vars.gore) : un gib retombé est retiré des objets et déposé ici ;
-     * un quad HORIZONTAL juste au-dessus du sol.
-     */
+    /** Morceaux retombés au sol : un quad horizontal juste au-dessus du sol. */
     private void renderGore() {
         for (Renderer.Batch b : view.gore) renderer.dispose(b);
         view.gore.clear();
-        int g = Vars.gore;
-        while (true) {
-            g = Mem.l(g);
-            if (Mem.l(g) == 0) break;
-            int shape = Mem.l(g + Defs.go_shape);
-            if (shape == 0) continue;
-            int w = Mem.uw(shape + 4), h = Mem.uw(shape + 6);
+        Map<AnimSet.Frame, List<float[]>> byFrame = new IdentityHashMap<>();
+        for (Gore g = World.gore.first(); g != null; g = World.gore.next(g)) {
+            if (g.shape == null) continue;
+            int w = g.shape.w & 0xffff, h = g.shape.h & 0xffff;
             if (w <= 0 || h <= 0 || w > 256 || h > 256) continue;
-            float cx = -(short) Mem.w(g + Defs.go_x) * S, cz = (short) Mem.w(g + Defs.go_z) * S;
-            float hx = w * S, hz = h * S;               // échelle 0x200 : w × 2 de large, centré
+            float cx = -g.x * S, cz = g.z * S;
+            float hx = w * S, hz = h * S;               // échelle $200 : deux fois la taille, centré
             float y = 0.02f;
-            float[] v = {
-                    cx - hx, y, cz - hz, 0, 1, 0, 0, 0,
-                    cx + hx, y, cz - hz, 0, 1, 0, 1, 0,
-                    cx + hx, y, cz + hz, 0, 1, 0, 1, 1,
-                    cx - hx, y, cz - hz, 0, 1, 0, 0, 0,
-                    cx + hx, y, cz + hz, 0, 1, 0, 1, 1,
-                    cx - hx, y, cz + hz, 0, 1, 0, 0, 1};
-            Renderer.Tex tex = spriteCache.computeIfAbsent(shape, k -> spriteTexture(shape));
-            view.gore.add(new Renderer.Batch(tex, v, true, false, false));
+            byFrame.computeIfAbsent(g.shape, k -> new ArrayList<>()).add(new float[] {
+                    cx - hx, y, cz - hz, 0, 1, 0, -1, 0, 0, 0, 0,
+                    cx + hx, y, cz - hz, 0, 1, 0, -1, 0, 0, 1, 0,
+                    cx + hx, y, cz + hz, 0, 1, 0, -1, 0, 0, 1, 1,
+                    cx - hx, y, cz - hz, 0, 1, 0, -1, 0, 0, 0, 0,
+                    cx + hx, y, cz + hz, 0, 1, 0, -1, 0, 0, 1, 1,
+                    cx - hx, y, cz + hz, 0, 1, 0, -1, 0, 0, 0, 1});
+        }
+        for (var e : byFrame.entrySet()) {
+            Renderer.Tex tex = spriteCache.computeIfAbsent(e.getKey(),
+                    k -> Materials.colour(LevelView.sprite(k), true, false, false));
+            float[] v = new float[e.getValue().size() * 66];
+            int o = 0;
+            for (float[] q : e.getValue()) { System.arraycopy(q, 0, v, o, 66); o += 66; }
+            view.gore.add(new Renderer.Batch(new Renderer.Material(tex, null, 0f, true), v, Renderer.AO_FLAT, true));
         }
     }
 
+    private static long goreHash() {
+        long h = 1469598103934665603L;
+        for (Gore g = World.gore.first(); g != null; g = World.gore.next(g)) {
+            h = (h ^ g.x) * 1099511628211L;
+            h = (h ^ g.z) * 1099511628211L;
+            h = (h ^ System.identityHashCode(g.shape)) * 1099511628211L;
+        }
+        return h;
+    }
+
     /**
-     * Gouttes de sang projetées (liste {@code Vars.blood}). {@code bl_color} est le masque RVB 12 bits
-     * du monstre touché, appliqué par le 2D sur un gris (max $ccc) → facteur 0.8. Une goutte à
-     * {@code bl_color == 0} a déjà éclaboussé l'écran. {@code bl_y} est négatif en vol, positif quand
-     * l'âme est aspirée → valeur absolue.
+     * Gouttes de sang projetées. Leur couleur est le masque RVB 12 bits du monstre touché, appliqué
+     * par le 2D sur un gris (au plus $ccc) → facteur 0,8. Une goutte de couleur 0 a déjà éclaboussé
+     * l'écran. Sa hauteur est négative en vol, positive quand l'âme est aspirée → valeur absolue.
      */
     private void renderBlood() {
-        if (view.blood.length < Vars.maxblood * 6) view.blood = new float[Vars.maxblood * 6];
+        if (view.blood.length < World.MAXBLOOD * 6) view.blood = new float[World.MAXBLOOD * 6];
         float[] d = view.blood;
-        int n = 0, b = Vars.blood;
-        while (n < Vars.maxblood) {
-            b = Mem.l(b);
-            if (Mem.l(b) == 0) break;
-            int mask = Mem.w(b + Defs.bl_color) & 0x0fff;
+        int n = 0;
+        for (Blood b = World.blood.first(); b != null && n < World.MAXBLOOD; b = World.blood.next(b)) {
+            int mask = b.color & 0x0fff;
             if (mask == 0) continue;
-            d[n * 6] = -(short) Mem.w(b + Defs.bl_x) * S;
-            d[n * 6 + 1] = Math.abs((short) Mem.w(b + Defs.bl_y)) * S;
-            d[n * 6 + 2] = (short) Mem.w(b + Defs.bl_z) * S;
+            d[n * 6] = -Fixed.hi(b.x) * S;
+            d[n * 6 + 1] = Math.abs(Fixed.hi(b.y)) * S;
+            d[n * 6 + 2] = Fixed.hi(b.z) * S;
             d[n * 6 + 3] = ((mask >> 8) & 15) / 15f * 0.8f;
             d[n * 6 + 4] = ((mask >> 4) & 15) / 15f * 0.8f;
             d[n * 6 + 5] = (mask & 15) / 15f * 0.8f;
@@ -792,34 +880,15 @@ public final class Rebirth implements GlGame {
         view.bloodHalf = BLOOD_UNITS * opt.particleScale * 0.5f * S;
     }
 
-    /** Sprite Gloom (colonnes : pixel(col,row)=base+col*h+row) → texture RGBA (index 0 = transparent). */
-    private Renderer.Tex spriteTexture(int fb) {
-        int w = Mem.uw(fb + 4), h = Mem.uw(fb + 6), base = fb + 8;
-        int rgbs = Mem.l(Vars.map_rgbs);
-        ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4);
-        for (int row = 0; row < h; row++) {
-            for (int col = 0; col < w; col++) {
-                int pi = Mem.ub(base + col * h + row);
-                int p = ((h - 1 - row) * w + col) * 4;             // ligne 0 = bas du sprite (t = 0)
-                if (pi == 0) continue;                              // transparent
-                int rgb = colorOf(rgbs, pi);
-                buf.put(p, (byte) (rgb >> 16)).put(p + 1, (byte) (rgb >> 8))
-                   .put(p + 2, (byte) rgb).put(p + 3, (byte) 0xff);
-            }
-        }
-        return new Renderer.Tex(w, h, buf, false, false);
-    }
-
     // ----------------------------------------------------------------- niveau (murs/sol/plafond)
 
     /**
-     * (Re)construit toute la géométrie du niveau COURANT, à chaque changement de niveau. Purge
-     * d'abord le niveau précédent : palette et textures diffèrent par niveau.
+     * (Re)construit tout le niveau COURANT, à chaque changement de niveau. Purge d'abord le niveau
+     * précédent : palette et textures diffèrent par niveau.
      */
     private void loadLevelGeometry() {
         hdEpisode = episodeOf(game.currentMap);
-        playerBaseMovspeed = Mem.w(scene.player + Defs.ob_movspeed);
-        doorZones.clear();
+        playerBaseMovspeed = scene.player.movw();
         for (Renderer.Batch b : view.walls) renderer.dispose(b);
         for (Renderer.Batch b : view.planes) renderer.dispose(b);
         for (Renderer.Batch b : view.gore) renderer.dispose(b);
@@ -827,233 +896,227 @@ public final class Rebirth implements GlGame {
         view.planes.clear();
         view.gore.clear();
         view.sprites.clear();
-        for (Renderer.Tex t : wallTexCache.values()) renderer.dispose(t);
+        for (Renderer.Material m : wallMats.values()) renderer.dispose(m);
         for (Renderer.Tex t : spriteCache.values()) renderer.dispose(t);
-        for (Renderer.Tex t : otherTex) renderer.dispose(t);
-        wallTexCache.clear(); spriteCache.clear(); otherTex.clear();
-        seeThroughTex.clear(); texLight.clear(); wallTexBase.clear(); slotOfBase.clear();
+        for (Renderer.Material m : otherMats) renderer.dispose(m);
+        wallMats.clear();
+        wallImages.clear();
+        spriteCache.clear();
+        otherMats.clear();
         levelLights.clear();
+        levelLightBase.clear();
         cameraSet = false;
+        animSlots = LevelView.animSlots();
 
-        captureAnimFrames();
-        Map<Integer, List<float[]>> byTex = collectWalls();
-        float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
-        for (var list : byTex.values())
-            for (float[] w : list) {
-                minX = Math.min(minX, Math.min(w[0], w[2])); maxX = Math.max(maxX, Math.max(w[0], w[2]));
-                minZ = Math.min(minZ, Math.min(w[1], w[3])); maxZ = Math.max(maxZ, Math.max(w[1], w[3]));
-            }
-        for (Integer t : byTex.keySet()) wallTexture(t);            // précharge (remplit seeThroughTex/texLight)
+        floorMat = World.floor != null ? tileMaterial(World.floor, "floor") : null;
+        roofMat = World.roof != null ? tileMaterial(World.roof, "roof") : null;
+        minX = maxX = minZ = maxZ = 0f;                 // l'emprise sera recalculée : sol et plafond refaits
         rebuildWalls();
-        lastWallsHash = wallsHash();
+        lastWallsHash = LevelView.wallsHash();
         renderGore();
         lastGoreHash = goreHash();
+        placeLevelLights();
+    }
 
-        if (Mem.l(Vars.floor) != 0) view.planes.add(plane(minX, maxX, minZ, maxZ, 0, tileTexture(Mem.l(Vars.floor), "floor")));
-        if (Mem.l(Vars.roof) != 0) view.planes.add(plane(minX, maxX, minZ, maxZ, WALL_H, tileTexture(Mem.l(Vars.roof), "roof")));
-
-        // lumières sur les murs à texture ÉMISSIVE (panneaux/écrans lumineux), une par zone de la
-        // grille, plafonnées
+    /**
+     * Lampes du niveau : une devant chaque mur à texture lumineuse (panneaux, écrans), une par case
+     * de 384 unités, côté pièce, au plus {@link #LEVEL_LIGHTS}.
+     */
+    private void placeLevelLights() {
         Set<Long> usedCells = new HashSet<>();
-        int cap = maxLevelLights < 0 ? 14 : maxLevelLights;
-        for (var e : byTex.entrySet()) {
-            float[] col = texLight.get(e.getKey());
-            if (col == null) continue;
-            for (float[] w : e.getValue()) {
-                if (levelLights.size() >= cap) break;
-                float cx = (w[0] + w[2]) / 2, cz = (w[1] + w[3]) / 2;
-                long cell = ((long) Math.round(cx / 384) << 20) ^ Math.round(cz / 384);
+        int cap = maxLevelLights < 0 ? LEVEL_LIGHTS : maxLevelLights;
+        List<LevelView.Piece> pieces = new ArrayList<>();
+        for (Zone z : LevelView.zones()) {
+            pieces.clear();
+            LevelView.pieces(z, pieces);
+            for (LevelView.Piece pc : pieces) {
+                if (levelLights.size() >= cap) return;
+                LevelView.Image img = wallImage(World.texture(pc.tex()));
+                if (img.brightShare <= 0.045f) continue;
+                float cx = (pc.x0() + pc.x1()) / 2, cz = (pc.z0() + pc.z1()) / 2;
+                long cell = ((long) Math.round(cx / (384 * S)) << 20) ^ Math.round(cz / (384 * S));
                 if (!usedCells.add(cell)) continue;
-                levelLights.add(new Renderer.Light().set(-cx * S, WALL_H * 0.45f, cz * S,
-                        col[0] * 2.2f, col[1] * 2.2f, col[2] * 2.2f, 520f * S));
+                // le côté visible du mur (celui que le rendu 2D dessine) : la lampe se met devant
+                float[] n = frontNormal(z, pc);
+                float lx = cx + n[0] * 28f * S, lz = cz + n[1] * 28f * S;
+                float[] c = img.brightColour;
+                float[] base = {lx, WALL_H * 0.55f, lz, c[0] * 2.0f, c[1] * 2.0f, c[2] * 2.0f, 560f * S};
+                levelLightBase.add(base);
+                levelLights.add(new Renderer.Light().set(base[0], base[1], base[2], base[3], base[4], base[5], base[6]));
             }
-        }
-    }
-
-    /** Énumère les zones (segments de mur) via la grille et lit leurs coordonnées COURANTES, groupées
-     *  par texture. Comme dodoors/dorots modifient zo_lx..zo_rz, les relire anime la géométrie. */
-    private Map<Integer, List<float[]>> collectWalls() {
-        int grid = Mem.l(Vars.map_grid), ppnt = Mem.l(Vars.map_ppnt), poly = Mem.l(Vars.map_poly);
-        Set<Integer> zones = new HashSet<>();
-        for (int cell = 0; cell < 32 * 32; cell++) {
-            int a0 = grid + cell * 8;
-            int num = Mem.w(a0);
-            if (num < 0) continue;
-            int pp = ppnt + Mem.uw(a0 + 2) * 2;
-            for (int i = 0; i <= num; i++) { zones.add(Mem.uw(pp)); pp += 2; }
-        }
-        // ACCUMULE les zones-portes : une porte ouverte peut quitter Vars.doors une fois ouverte ; en
-        // la mémorisant pour tout le niveau, son mur reste décalé (sinon le z-fighting revient).
-        for (int d = Mem.l(Vars.doors); Mem.l(d) != 0; d = Mem.l(d)) doorZones.add(Mem.l(d + Defs.do_poly));
-
-        Map<Integer, List<float[]>> byTex = new HashMap<>();
-        for (int z : zones) {
-            int zb = poly + z * Defs.zo_size;
-            float lx = (short) Mem.w(zb + Defs.zo_lx), lz = (short) Mem.w(zb + Defs.zo_lz);
-            float rx = (short) Mem.w(zb + Defs.zo_rx), rz = (short) Mem.w(zb + Defs.zo_rz);
-            float door = doorZones.contains(zb) ? 1f : 0f;
-            byTex.computeIfAbsent(Mem.ub(zb + Defs.zo_t), k -> new ArrayList<>()).add(new float[]{lx, lz, rx, rz, door});
-        }
-        return byTex;
-    }
-
-    /** Empreinte LÉGÈRE de la géométrie des murs : coords des zones, n° de texture, frame d'anim. */
-    private long wallsHash() {
-        int grid = Mem.l(Vars.map_grid), ppnt = Mem.l(Vars.map_ppnt), poly = Mem.l(Vars.map_poly), tex = Vars.textures;
-        long h = 1469598103934665603L;
-        for (int cell = 0; cell < 32 * 32; cell++) {
-            int a0 = grid + cell * 8;
-            int num = Mem.w(a0);
-            if (num < 0) continue;
-            int pp = ppnt + Mem.uw(a0 + 2) * 2;
-            for (int i = 0; i <= num; i++) {
-                int zb = poly + Mem.uw(pp) * Defs.zo_size; pp += 2;
-                h = (h ^ Mem.uw(zb + Defs.zo_lx)) * 1099511628211L;
-                h = (h ^ Mem.uw(zb + Defs.zo_lz)) * 1099511628211L;
-                h = (h ^ Mem.uw(zb + Defs.zo_rx)) * 1099511628211L;
-                h = (h ^ Mem.uw(zb + Defs.zo_rz)) * 1099511628211L;
-                int t = Mem.ub(zb + Defs.zo_t);
-                h = (h ^ t) * 1099511628211L;
-                h = (h ^ Mem.l(tex + t * 4)) * 1099511628211L;
-            }
-        }
-        return h;
-    }
-
-    private long goreHash() {
-        long h = 1469598103934665603L;
-        int g = Vars.gore;
-        while (true) {
-            g = Mem.l(g);
-            if (Mem.l(g) == 0) break;
-            h = (h ^ Mem.w(g + Defs.go_x)) * 1099511628211L;
-            h = (h ^ Mem.w(g + Defs.go_z)) * 1099511628211L;
-            h = (h ^ Mem.l(g + Defs.go_shape)) * 1099511628211L;
-        }
-        return h;
-    }
-
-    /** Reconstruit les murs depuis l'état COURANT des zones (sur changement seulement). */
-    private void rebuildWalls() {
-        for (Renderer.Batch b : view.walls) renderer.dispose(b);
-        view.walls.clear();
-        Map<Integer, List<float[]>> byTex = collectWalls();
-        refreshAnimatedTextures(byTex.keySet());
-        for (var e : byTex.entrySet()) {
-            int tex = e.getKey();
-            List<float[]> stat = new ArrayList<>(), door = new ArrayList<>();
-            for (float[] w : e.getValue()) (w[4] != 0f ? door : stat).add(w);
-            Renderer.Tex t = wallTexture(tex);
-            boolean cut = seeThroughTex.contains(tex);
-            if (!stat.isEmpty()) view.walls.add(new Renderer.Batch(t, wallMesh(stat), cut, false, true));
-            if (!door.isEmpty()) view.walls.add(new Renderer.Batch(t, wallMesh(door), cut, true, true));
         }
     }
 
     /**
-     * Textures animées : doanims (gloom.s:1942) fait tourner les POINTEURS de la table `textures` ;
-     * un pointeur changé → la texture est reconstruite avec les nouveaux pixels.
+     * Normale du côté visible d'un mur, en 3D (x, z). Le rendu 2D dessine un polygone vu depuis C
+     * si {@code (L − C) × (R − C) ≥ 0} dans le repère de Gloom.
      */
-    private void refreshAnimatedTextures(Set<Integer> usedTex) {
-        for (Integer n : usedTex) {
-            Integer built = wallTexBase.get(n);
-            if (built != null && built != Mem.l(Vars.textures + n * 4)) {
-                renderer.dispose(wallTexCache.remove(n));
-                wallTexBase.remove(n);
-            }
-        }
+    private static float[] frontNormal(Zone z, LevelView.Piece pc) {
+        float dx = pc.x1() - pc.x0(), dz = pc.z1() - pc.z0();
+        float len = (float) Math.sqrt(dx * dx + dz * dz) + 1e-6f;
+        float nx = -dz / len, nz = dx / len;
+        // essai : un point devant, ramené dans le repère de Gloom (x = −X)
+        float cx = (pc.x0() + pc.x1()) / 2 + nx * 0.2f, cz = (pc.z0() + pc.z1()) / 2 + nz * 0.2f;
+        double gx = -cx / S, gz = cz / S;
+        double ax = z.lx - gx, az = z.lz - gz, bx = z.rx - gx, bz = z.rz - gz;
+        if (ax * bz - az * bx < 0) { nx = -nx; nz = -nz; }
+        return new float[] {nx, nz};
     }
 
-    private static float[] wallMesh(List<float[]> walls) {
-        float[] v = new float[walls.size() * 6 * 8];
+    /** Reconstruit les murs, les obstacles des ombres et l'ombrage ambiant depuis l'état courant. */
+    private void rebuildWalls() {
+        for (Renderer.Batch b : view.walls) renderer.dispose(b);
+        view.walls.clear();
+        occluders.clear();
+        Map<TexRef, List<LevelView.Piece>> byTex = new IdentityHashMap<>();
+        List<LevelView.Piece> pieces = new ArrayList<>();
+        float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+        for (Zone z : LevelView.zones()) {
+            pieces.clear();
+            LevelView.pieces(z, pieces);
+            for (LevelView.Piece pc : pieces) {
+                TexRef t = World.texture(pc.tex());
+                byTex.computeIfAbsent(t, k -> new ArrayList<>()).add(pc);
+                if (!wallImage(t).holed) occluders.add(new Shadows.Segment(pc.x0(), pc.z0(), pc.x1(), pc.z1()));
+                x0 = Math.min(x0, Math.min(pc.x0(), pc.x1()));
+                x1 = Math.max(x1, Math.max(pc.x0(), pc.x1()));
+                z0 = Math.min(z0, Math.min(pc.z0(), pc.z1()));
+                z1 = Math.max(z1, Math.max(pc.z0(), pc.z1()));
+            }
+        }
+        for (var e : byTex.entrySet())
+            view.walls.add(new Renderer.Batch(wallMaterial(e.getKey()), wallMesh(e.getValue()), Renderer.AO_WALL, true));
+        if (x0 < x1 && (x0 != minX || x1 != maxX || z0 != minZ || z1 != maxZ)) {
+            minX = x0;
+            maxX = x1;
+            minZ = z0;
+            maxZ = z1;
+            for (Renderer.Batch b : view.planes) renderer.dispose(b);
+            view.planes.clear();
+            if (floorMat != null) view.planes.add(plane(0f, floorMat, false));
+            if (roofMat != null) view.planes.add(plane(WALL_H, roofMat, true));
+        }
+        buildAo();
+    }
+
+    /**
+     * Distance aux murs vue de dessus, sur une grille d'au plus 512 cases de côté : 0 contre un mur,
+     * 1 à {@link #AO_RANGE} et au-delà.
+     */
+    private void buildAo() {
+        if (occluders.isEmpty() || minX >= maxX) return;
+        float margin = AO_RANGE;
+        float ox = minX - margin, oz = minZ - margin;
+        float wx = maxX - minX + 2 * margin, wz = maxZ - minZ + 2 * margin;
+        float cell = Math.max(6f * S, Math.max(wx, wz) / 512f);
+        int w = (int) Math.ceil(wx / cell), h = (int) Math.ceil(wz / cell);
+        float[] dist = new float[w * h];
+        Arrays.fill(dist, AO_RANGE);
+        for (Shadows.Segment s : occluders) {
+            int cx0 = (int) Math.floor((Math.min(s.x0(), s.x1()) - AO_RANGE - ox) / cell);
+            int cx1 = (int) Math.ceil((Math.max(s.x0(), s.x1()) + AO_RANGE - ox) / cell);
+            int cz0 = (int) Math.floor((Math.min(s.z0(), s.z1()) - AO_RANGE - oz) / cell);
+            int cz1 = (int) Math.ceil((Math.max(s.z0(), s.z1()) + AO_RANGE - oz) / cell);
+            float ex = s.x1() - s.x0(), ez = s.z1() - s.z0();
+            float len2 = Math.max(1e-9f, ex * ex + ez * ez);
+            for (int j = Math.max(0, cz0); j <= Math.min(h - 1, cz1); j++) {
+                float pz = oz + (j + 0.5f) * cell;
+                for (int i = Math.max(0, cx0); i <= Math.min(w - 1, cx1); i++) {
+                    float px = ox + (i + 0.5f) * cell;
+                    float t = Math.max(0f, Math.min(1f, ((px - s.x0()) * ex + (pz - s.z0()) * ez) / len2));
+                    float dx = px - (s.x0() + ex * t), dz = pz - (s.z0() + ez * t);
+                    float d = (float) Math.sqrt(dx * dx + dz * dz);
+                    if (d < dist[j * w + i]) dist[j * w + i] = d;
+                }
+            }
+        }
+        byte[] ao = new byte[w * h];
+        for (int i = 0; i < ao.length; i++) ao[i] = (byte) Math.round(dist[i] / AO_RANGE * 255f);
+        view.ao = ao;
+        view.aoW = w;
+        view.aoH = h;
+        view.aoX = ox;
+        view.aoZ = oz;
+        view.aoCell = cell;
+        view.aoRev++;
+    }
+
+    /** Murs : deux triangles par morceau, normale horizontale, tangente le long du mur (u croissant). */
+    private static float[] wallMesh(List<LevelView.Piece> pieces) {
+        float[] v = new float[pieces.size() * 6 * 11];
         int o = 0;
-        for (float[] w : walls) {
-            float lx = -w[0] * S, lz = w[1] * S, rx = -w[2] * S, rz = w[3] * S;   // X miroir
+        for (LevelView.Piece pc : pieces) {
+            float lx = pc.x0(), lz = pc.z0(), rx = pc.x1(), rz = pc.z1();
             float dx = rx - lx, dz = rz - lz, len = (float) Math.sqrt(dx * dx + dz * dz) + 1e-6f;
-            float nx = -dz / len, nz = dx / len, tile = len / WALL_H;
-            float[][] c = {{lx, 0, lz, 0, 0}, {rx, 0, rz, tile, 0}, {rx, WALL_H, rz, tile, 1},
-                    {lx, 0, lz, 0, 0}, {rx, WALL_H, rz, tile, 1}, {lx, WALL_H, lz, 0, 1}};
+            float nx = -dz / len, nz = dx / len, tx = dx / len, tz = dz / len;
+            float u0 = pc.u0(), u1 = pc.u1();
+            float[][] c = {{lx, 0, lz, u0, 0}, {rx, 0, rz, u1, 0}, {rx, WALL_H, rz, u1, 1},
+                    {lx, 0, lz, u0, 0}, {rx, WALL_H, rz, u1, 1}, {lx, WALL_H, lz, u0, 1}};
             for (float[] p : c) {
                 v[o++] = p[0]; v[o++] = p[1]; v[o++] = p[2];
                 v[o++] = nx; v[o++] = 0; v[o++] = nz;
+                v[o++] = tx; v[o++] = 0; v[o++] = tz;
                 v[o++] = p[3]; v[o++] = p[4];
             }
         }
         return v;
     }
 
-    private static Renderer.Batch plane(float minX, float maxX, float minZ, float maxZ, float gy, Renderer.Tex tex) {
-        float x0 = -minX * S, x1 = -maxX * S, z0 = minZ * S, z1 = maxZ * S;   // X miroir
-        float u0 = minX / 128f, u1 = maxX / 128f, v0 = minZ / 128f, v1 = maxZ / 128f;
-        float[] v = {
-                x0, gy, z0, 0, 1, 0, u0, v0,
-                x1, gy, z0, 0, 1, 0, u1, v0,
-                x1, gy, z1, 0, 1, 0, u1, v1,
-                x0, gy, z0, 0, 1, 0, u0, v0,
-                x1, gy, z1, 0, 1, 0, u1, v1,
-                x0, gy, z1, 0, 1, 0, u0, v1};
-        return new Renderer.Batch(tex, v, false, false, true);
+    /** Sol ou plafond : un plan sur toute l'emprise du niveau ; tuile de 128 unités, rangée par z. */
+    private Renderer.Batch plane(float gy, Renderer.Material mat, boolean roof) {
+        float x0 = minX - 1f, x1 = maxX + 1f, z0 = minZ - 1f, z1 = maxZ + 1f;
+        // u suit x Gloom (= −X), v suit z
+        float u0 = -x0 / S / 128f, u1 = -x1 / S / 128f, v0 = z0 / S / 128f, v1 = z1 / S / 128f;
+        float ny = roof ? -1 : 1;
+        float[] corners = {
+                x0, z0, u0, v0,  x1, z0, u1, v0,  x1, z1, u1, v1,
+                x0, z0, u0, v0,  x1, z1, u1, v1,  x0, z1, u0, v1};
+        float[] v = new float[6 * 11];
+        int o = 0;
+        for (int i = 0; i < 6; i++) {
+            v[o++] = corners[i * 4]; v[o++] = gy; v[o++] = corners[i * 4 + 1];
+            v[o++] = 0; v[o++] = ny; v[o++] = 0;
+            v[o++] = -1; v[o++] = 0; v[o++] = 0;
+            v[o++] = corners[i * 4 + 2]; v[o++] = corners[i * 4 + 3];
+        }
+        return new Renderer.Batch(mat, v, Renderer.AO_FLAT, true);
     }
 
     // ----------------------------------------------------------------- textures
 
-    private static int colorOf(int rgbs, int idx) {
-        int c = Mem.uw(rgbs + idx * 2) & 0x0fff;
-        return (((c >> 8) & 15) * 17 << 16) | (((c >> 4) & 15) * 17 << 8) | ((c & 15) * 17);
+    private LevelView.Image wallImage(TexRef t) {
+        return wallImages.computeIfAbsent(t, LevelView::wall);
     }
 
-    private Renderer.Tex wallTexture(int n) {
-        return wallTexCache.computeIfAbsent(n, k -> {
-            int base = Mem.l(Vars.textures + k * 4), rgbs = Mem.l(Vars.map_rgbs);
-            ByteBuffer buf = ByteBuffer.allocateDirect(64 * 64 * 4);
-            long br = 0, bg = 0, bb = 0; int bright = 0;   // stats des pixels lumineux (→ émissivité)
-            boolean holed = false;                          // au moins une colonne ajourée → see-through
-            for (int col = 0; col < 64; col++) {
-                // octet d'en-tête de colonne (cf. Render.fillColumn) : != 0 → colonne ajourée, ses
-                // texels d'index 0 sont des TROUS
-                int hdr = base == 0 ? 0 : Mem.ub(base + col * 65);
-                boolean colHoled = hdr != 0;
-                if (colHoled) holed = true;
-                int cb = base + col * 65 + 1;
-                for (int row = 0; row < 64; row++) {
-                    int ti = base == 0 ? 1 : Mem.ub(cb + row);
-                    int p = ((63 - row) * 64 + col) * 4;
-                    if (colHoled && ti == 0) continue;     // trou → transparent
-                    int rgb = base == 0 ? 0x808080 : colorOf(rgbs, ti);
-                    int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
-                    if (0.30f * r + 0.59f * g + 0.11f * b > 165) { br += r; bg += g; bb += b; bright++; }
-                    buf.put(p, (byte) r).put(p + 1, (byte) g).put(p + 2, (byte) b).put(p + 3, (byte) 0xff);
-                }
-            }
-            if (holed) seeThroughTex.add(k);
-            if (bright > 64 * 64 * 0.045f)                 // > 4,5 % de pixels brillants → texture émissive
-                texLight.put(k, new float[]{br / (bright * 255f), bg / (bright * 255f), bb / (bright * 255f)});
-            wallTexBase.put(k, base);
-            // HD indexé par la FRAME courante (slot d'anim) ; pas de HD pour les murs ajourés (un PNG
-            // opaque perdrait les trous)
-            Renderer.Tex hd = holed ? null : loadHdEpisodic("wall_" + hdNumberFor(k) + ".png");
-            return hd != null ? hd : new Renderer.Tex(64, 64, buf, false, true);
+    private Renderer.Material wallMaterial(TexRef t) {
+        return wallMats.computeIfAbsent(t, k -> {
+            LevelView.Image img = wallImage(k);
+            float emissive = img.brightShare > 0.045f ? 1.4f : 0f;
+            // HD indexé par l'emplacement d'origine (textures animées) ; pas de HD pour les murs ajourés
+            Integer slot = animSlots.get(k);
+            int number = slot != null ? slot : indexOf(k);
+            LevelView.Image hd = img.holed || number < 0 ? null : loadHdEpisodic("wall_" + number + ".png");
+            if (hd != null)
+                return new Renderer.Material(Materials.colour(hd, true, true, true),
+                        Materials.normals(hd, true, true, Materials.RELIEF_HD), emissive, false);
+            return new Renderer.Material(Materials.colour(img, true, false, true),
+                    Materials.normals(img, true, false, Materials.RELIEF), emissive, img.holed);
         });
     }
 
-    /** Identité des frames d'animation : pointeur INITIAL de chaque slot → son numéro (HD). */
-    private void captureAnimFrames() {
-        int a0 = Mem.l(Vars.map_anim);
-        if (a0 == 0) return;
-        while (true) {
-            int frames = Mem.uw(a0); a0 += 2;
-            if (frames == 0) break;
-            int first = Mem.uw(a0); a0 += 6;            // [premier(2)][delai(2)][compteur(2)]
-            for (int k = 0; k < frames; k++) {
-                int slot = first + k;
-                slotOfBase.put(Mem.l(Vars.textures + slot * 4), slot);
-            }
-        }
+    private static int indexOf(TexRef t) {
+        for (int i = 0; i < World.textures.length; i++) if (World.textures[i] == t) return i;
+        return -1;
     }
 
-    private int hdNumberFor(int n) {
-        Integer slot = slotOfBase.get(Mem.l(Vars.textures + n * 4));
-        return slot != null ? slot : n;
+    private Renderer.Material tileMaterial(byte[] tile, String hdName) {
+        LevelView.Image hd = loadHdEpisodic(hdName + ".png");
+        LevelView.Image img = hd != null ? hd : LevelView.tile(tile);
+        boolean smooth = hd != null;
+        Renderer.Material m = new Renderer.Material(Materials.colour(img, false, smooth, true),
+                Materials.normals(img, false, smooth, smooth ? Materials.RELIEF_HD : Materials.RELIEF), 0f, false);
+        otherMats.add(m);
+        return m;
     }
 
     private static String episodeOf(String map) {
@@ -1062,63 +1125,20 @@ public final class Rebirth implements GlGame {
     }
 
     /** HD par ÉPISODE : hd/&lt;épisode&gt;/&lt;file&gt; puis hd/&lt;file&gt; ; null sinon. */
-    private Renderer.Tex loadHdEpisodic(String file) {
-        Renderer.Tex t = loadHd("hd/" + hdEpisode + "/" + file);
+    private LevelView.Image loadHdEpisodic(String file) {
+        LevelView.Image t = loadHd("hd/" + hdEpisode + "/" + file);
         return t != null ? t : loadHd("hd/" + file);
     }
 
-    /**
-     * Texture HD optionnelle (PNG) : dans le dossier courant, sinon dans la racine HD hors dépôt ;
-     * null si absente. Lissée, avec mipmaps ; envoyée bas en premier (t = 0 en bas), comme le
-     * {@code loadTexture} de jME qui la retournait.
-     */
-    private Renderer.Tex loadHd(String path) {
+    /** Texture HD optionnelle (PNG) : dans le dossier courant, sinon dans la racine HD hors dépôt. */
+    private LevelView.Image loadHd(String path) {
         File f = new File(path);
         if (!f.isFile() && hdAltRoot != null) f = new File(hdAltRoot, path);
         if (!f.isFile()) return null;
         HostGlue.Picture pic = glue.readPng(f);
         if (pic == null) return null;
-        int w = pic.width(), h = pic.height();
-        ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4);
-        for (int y = h - 1; y >= 0; y--)
-            for (int x = 0; x < w; x++) {
-                int c = pic.argb()[y * w + x];
-                buf.put((byte) (c >> 16)).put((byte) (c >> 8)).put((byte) c).put((byte) (c >>> 24));
-            }
-        buf.flip();
-        return new Renderer.Tex(w, h, buf, true, true);
-    }
-
-    private Renderer.Tex tileTexture(int base, String hdName) {
-        Renderer.Tex hd = loadHdEpisodic(hdName + ".png");
-        if (hd != null) { otherTex.add(hd); return hd; }
-        int rgbs = Mem.l(Vars.map_rgbs);
-        ByteBuffer buf = ByteBuffer.allocateDirect(128 * 128 * 4);
-        for (int x = 0; x < 128; x++)
-            for (int z = 0; z < 128; z++) {
-                int rgb = colorOf(rgbs, Mem.ub(base + x * 128 + z));
-                int p = (x * 128 + z) * 4;
-                buf.put(p, (byte) (rgb >> 16)).put(p + 1, (byte) (rgb >> 8)).put(p + 2, (byte) rgb).put(p + 3, (byte) 0xff);
-            }
-        Renderer.Tex t = new Renderer.Tex(128, 128, buf, false, true);
-        otherTex.add(t);
-        return t;
-    }
-
-    // ----------------------------------------------------------------- vérification
-
-    /** Spawne un ennemi (marine) devant le joueur — pour voir les billboards sur la capture. */
-    private void spawnDemoEnemy() {
-        int p = scene.player;
-        int px = Mem.l(p + Defs.ob_x) >> 16, pz = Mem.l(p + Defs.ob_z) >> 16;
-        double theta = ((Mem.l(p + Defs.ob_rot) >> 16) & 0xff) * Math.PI * 2 / 256;
-        int mx = px + (int) (Math.sin(theta) * 380), mz = pz + (int) (Math.cos(theta) * 380);
-        Objects.loadanobj(10);
-        Mem.wl(ObjInfo.dummy, 0);
-        int ev = Mem.alloc(12);
-        Mem.ww(ev, 10);
-        Mem.ww(ev + 2, mx); Mem.ww(ev + 4, 0); Mem.ww(ev + 6, mz); Mem.ww(ev + 8, 0);
-        Objects.exec_addobj(ev);
-        for (int t = 0; t < 4; t++) scene.tick();       // quelques pas : le marine se tourne vers nous
+        LevelView.Image img = new LevelView.Image(pic.width(), pic.height());
+        System.arraycopy(pic.argb(), 0, img.argb, 0, img.argb.length);
+        return img;
     }
 }

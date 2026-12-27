@@ -9,9 +9,24 @@ android/local.properties
 nbproject/private/
 
 # Textures HD / extraites : dérivées des assets de Gloom, NON redistribuables (cf. README).
-# Elles se régénèrent en local : gradle dumpTextures + scripts/upscale-textures.py.
+# Elles se régénèrent en local avec les outils de ../dev (dumpTextures, upscale-textures.py).
 hd/
 hd_src/
 
 # sorties de diagnostic
 /rebirth.png
+
+# Signature Android
+android/keystore.properties
+*.jks
+*.keystore
+
+# Données du jeu d'origine : jamais versionnées (elles restent dans ../adf, ../extracted)
+*.adf
+*.adz
+*.dms
+*.ipf
+*.lha
+*.lzx
+adf/
+extracted/

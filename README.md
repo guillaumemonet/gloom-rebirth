@@ -1,199 +1,238 @@
-# Gloom Rebirth — 3D view
+# Gloom Rebirth, in Java
 
 *[Version française](README_fr.md)*
 
-Real-time 3D view (OpenGL, on the 3D mode of the studio's [amiga-port-kit](https://github.com/guillaumemonet/amiga-port-kit)) of the Java port of *Gloom* (Black Magic Software, Amiga, 1995).
-It replays **the same ported game** as `../gloom-java/`: the simulation is still the assembly one
-(`Objects`, `Player`, `Events`, `Map`, `host.Game`, `Sfx`/`MedPlayer` — same `Mem.RAM`, same
-lists, same AI); only the **display and input** are replaced. The `Render` rasteriser is
-not called: Rebirth reads the world state directly from 68k RAM and draws it in OpenGL (`Renderer`).
+The Amiga game **Gloom** (Black Magic Software, Guildhall Leisure Services, 1995), in its **Gloom Deluxe** release
+(1996), seen in **real-time 3D**, in Java, for **PC and Android**, running **from the original game files**. The
+repository contains no game data. This is an unofficial, non-profit fan project.
 
-> Ported by **Guillaume Monet**, with assistance from Claude.
+The game itself is the one of the faithful port [gloom-java](https://github.com/guillaumemonet/gloom-java): same
+engine, rewritten from the original assembly, same monsters, same levels, same rules, same speed. Its sources are
+compiled as they are, not copied. Only the picture changes: instead of the original software rasteriser, Rebirth
+draws the world with the graphics card (OpenGL 2.1 on PC, OpenGL ES 2.0 on Android), with dynamic lights, soft
+shadows, relief on the textures and glow, through the 3D mode of
+[amiga-port-kit](https://github.com/guillaumemonet/amiga-port-kit).
 
-![Gloom Rebirth](docs/img/rebirth-3d.png)
+## Screenshots
 
-*3D view with the Gloom Deluxe status panel and weapon overlaid, crisp pixels.*
+| | |
+|:---:|:---:|
+| ![Corridor](docs/screenshots/corridor.png) | ![Room](docs/screenshots/room.png) |
+| The torch and the shots light the walls | Ceiling lights, a shot hitting a wall |
+| ![Fight](docs/screenshots/fight.png) | ![Doors](docs/screenshots/turn.png) |
+| Shadows of the walls in the light of the shots | Relief on the original textures |
 
-## Download
+*These pictures are taken from this project running, with the original textures. The Gloom name, title, graphics
+and all original assets remain the property of their respective authors and rights holders.*
 
-The binaries are in the [releases](https://github.com/guillaumemonet/gloom-rebirth/releases):
-`GloomRebirth-<version>-windows-x64.zip` (bundled JRE: unzip, run `GloomRebirth.exe`) and
-the Android APK. **No game data is included**: on first launch, if the Gloom Deluxe disks
-cannot be found, the game offers to download them from
-[Amiga Museum](https://amigamuseum.emu-france.info) — nothing happens without a yes.
+## Playing
 
----
+Download the latest version from the [Releases](../../releases/latest) page:
 
-## 1. Separation from gloom-java
+- **PC (Windows)**: `GloomRebirth-<version>-windows-x64.zip`, unzip it and run **`GloomRebirth\GloomRebirth.exe`**.
+  Java is included, there is nothing to install. A graphics card with OpenGL 2.1 is enough.
+- **Android** (14 or newer): `GloomRebirth-<version>-android.apk`, open it on the phone and allow installation from
+  that source. It installs next to the 2D version.
 
-This project contains **only the 3D-specific code**. The faithful engine is not copied: its sources
-are compiled **as is** from the sibling project (Gradle sourceSet), so any fix to the
-simulation benefits both.
+## The game data
+
+The game data are the same as for [gloom-java](https://github.com/guillaumemonet/gloom-java#the-game-data): the two
+disks of the **original release of Gloom Deluxe**, which you must own. The port is developed and tested on the
+**IPF** images of the original, unmodified disks (the preservation format of the Software Preservation Society);
+ADF images made from the same original disks work too. Modified or cracked versions are not supported.
+
+| Disk | SPS number | IPF file | Release |
+|---|---|---|---|
+| Program disk (volume `gloomprog`) | SPS 1330 | `GloomDeluxe_PROGRAMDISK.ipf` | 1996, Guildhall Leisure Services, Gloom Deluxe |
+| Data disk (volume `gloomdata`) | SPS 1330 | `GloomDeluxe_DATADISK.ipf` | 1996, Guildhall Leisure Services, Gloom Deluxe |
+
+You can also give the disk images in `.adf`, `.adz` or `.zip` form: they are recognised by their content (see
+`config_adf.json`), whatever their names.
+
+On first launch, the Eloane Studio logo is shown while the program looks for them. If they are missing, it offers
+to **import** them from your computer or phone, or you can copy them into the data folder
+(`~/.amiga-ports/gloom/adf` on PC, shared with gloom-java; the application's own folder on Android). The program
+never downloads the game. Nothing is extracted to disk: the disks are read in memory.
+
+## Build and run
 
 ```
-Gloom/
-├── adf/                 ← the two Gloom Deluxe disks (.adf), read directly
-├── gloom-java/          ← faithful 2D port (gloom-java repo): shared engine (src/)
-├── rebirth-docs/        ← OUTSIDE git: working docs, screenshots, HD textures
-│   └── gloom-rebirth/hd/<episode>/wall_<slot>.png, floor.png, roof.png  (+ hd_src/ = base textures)
-└── gloom-rebirth/       ← THIS project
-    ├── build.gradle     ← srcDirs = src + ../gloom-java/src (without tools/, host/Main, DisplayTest)
-    ├── src/gloom/rebirth/        ← Rebirth, Options, HostGlue, DesktopGlue
-    ├── src/gloom/rebirth/tools/  ← TextureDump
-    ├── scripts/upscale-textures.py
-    ├── docs/img/        ← README screenshot
-    └── android/         ← separate 3D APK (RebirthActivity, Touch3d, AndroidGlue; start-up: the kit launcher)
+./gradlew run                        play (also ./gradlew rebirth); disks in ../adf or ~/.amiga-ports/gloom/adf
+./gradlew run -Dmap=map1_3 -Dtile=1  go straight to one level
+./gradlew releaseZip                 the Windows version, with its own Java, in build/release
+./gradlew -p android assembleRelease the Android version (Android SDK)
 ```
 
-What is taken from `gloom-java`: all of `gloom.*`, `gloom.data.*` and the reused host stack
-(`host.Audio`, `Font`, `Game`, `LevelScene`, `Splat`, `GpuCheck`…). On Android, it also takes
-`gloom.android.AndroidAudio` and `AssetSetup` from `gloom-java/android`.
-
----
-
-## 2. Building & running
-
-### Setup
-
-The two repositories must be **side by side** (the build reads `../gloom-java/src`):
+Java 21 (JDK); the Gradle wrapper is provided. The game's engine comes from the gloom-java repository, which must sit
+next to this one, and amiga-port-kit two folders up, as in the studio's working folder:
 
 ```bash
-mkdir Gloom && cd Gloom
-git clone https://github.com/guillaumemonet/gloom-java      # shared faithful engine
-git clone https://github.com/guillaumemonet/gloom-rebirth   # this repository
-git clone https://github.com/guillaumemonet/amiga-port-kit ../amiga-port-kit   # shared library, built with the game
+git clone https://github.com/guillaumemonet/amiga-port-kit.git ports/amiga-port-kit
+git clone https://github.com/guillaumemonet/gloom-java.git ports/gloom-java/gloom-java
+git clone https://github.com/guillaumemonet/gloom-rebirth.git ports/gloom-java/gloom-rebirth
+cd ports/gloom-java/gloom-rebirth
+./gradlew run          # Windows: gradlew.bat run
 ```
 
-The game data is read **from the two Gloom Deluxe disks** (`.adf`), found by the studio's shared
-library (amiga-port-kit, `config_adf.json`) exactly as in gloom-java, and shared with it
-(`~/.amiga-ports/gloom/adf`): `-Dport.adf.dir=<folder>`, `~/.amiga-ports/gloom/adf`, `../adf`
-(`Gloom/adf`), then `-Dgloom.adf=<folder>` and `~/.gloom-java/adf`. If they are missing, the
-launcher **offers** to import them or download them from
-[Amiga Museum](https://amigamuseum.emu-france.info) — nothing happens without a yes. The APK does
-the same on first launch.
+## Manual
 
-The HD textures are **not versioned**: they are derived from Gloom's textures, so they cannot be
-redistributed. Rebirth looks for them in `gloom-rebirth/hd/` then in
-`../rebirth-docs/gloom-rebirth/hd/` (or the root given by `-Dgloom.hdroot=`). They are regenerated
-locally (see "HD textures" below); without them, Rebirth uses the original 64×64 textures.
+### Controls
 
-### Commands
-
-From `gloom-rebirth/`:
-
-```bash
-gradle run                        # vue 3D (= gradle rebirth)
-gradle rebirth -Dkit.screenshot=rebirth.png   # 3D screenshot (300th picture), then quit
-gradle releaseZip                 # native app (bundled JRE), zipped → build/release/
-gradle dumpTextures -Dmap=map1_1  # extrait les textures du niveau → ../rebirth-docs/gloom-rebirth/hd_src/map1/
-cd android && gradle assembleDebug   # "Gloom Rebirth" APK (applicationId gloom.rebirth)
-```
-
-JDK 21, Gradle 9.x, Windows x64 (LWJGL natives). The working directory is `gloom-rebirth/`:
-the data comes from the disks (see above), the HD textures from `./hd/` or `../rebirth-docs/gloom-rebirth/hd/`. Options are persisted
-in `~/.gloom-java/rebirth.properties` (path unchanged, to keep existing settings).
-
-**Display**: the kit's window — `F10` resolution of the 3D (Amiga 426 × 240, low, high, or the screen's own), `F11` or `Alt`+`Enter` full screen, `F12` rendering settings (shader, scanlines, picture shape). The picture is 16:9; the 2D screens are centred in it. Settings are kept in `~/.amiga-ports/gloom-rebirth/display.properties`.
-
-**Controls**: `W`/`S` forward/back, `A`/`D` strafe, `←`/`→` turn, **mouse** mouselook
-(cursor captured in play), `Ctrl`/`Space`/`Enter`/left click fire, `Esc` = context menu (options → menu → quit).
-Movement and fire keys are **remappable** in the `OPTIONS` menu. Gamepad: d-pad walks and turns,
-shoulders strafe, A fires, START/SELECT = `Esc`. Android: the kit's touch pad (d-pad, FIRE, the two strafes,
-MENU) and dragging on the picture turns.
-
-### What the 3D renderer does
-
-| Element | 3D translation |
+| Key | Effect |
 |---|---|
-| Walls (map zones) | quads extruded to `WALL_H`, grouped by texture; **rebuilt** when a door/animation moves (`wallsHash`) — doors get a depth offset (anti z-fighting) |
-| Floor / ceiling | real textured planes (no more software perspective) |
-| Monsters, items, gibs, sparks | camera-facing **billboards** with the original sprites, 8-direction frame selection kept (`drawshape_8`), lit material |
-| `ob_invisible` | the original's 3 renderings: normal, 50 % **translucent** (`drawobjtrans` — the ghoul) and **"invisible"**, which only darkens the background without showing its colour (`drawobjinvs` — powerup) |
-| Thermal vision (`ob_thermo`) | second quad at the same spot, **inverted** depth test (`depthFunc Greater`) → **blue** silhouette visible only where the sprite is occluded, the pixel equivalent of the column-by-column `thermostrip` |
-| Floor gore (`gore` list) | horizontal quads laid on the floor (decals) |
-| Blood (`blood` list) | **a single mesh** of camera-facing quads, vertex-coloured from `bl_color` |
-| Bullets | sprite + dynamic **point light** (colour per weapon type: player orange, ghoul green, phantom blue…) |
-| Ambience | torch carried by the player, muzzle flash when firing, emissive textures → point lights, bloom + fog (the directional shadows of the jMonkeyEngine version are gone: indoors they were hardly visible) |
-| Damage / death | full-screen red veil (fading flash) |
-| Story screens, menus, game over | the 2D framebuffer of `host.Game`, shown by the kit as a 2D picture (same UI as the 2D port) |
+| W, S | forward, back |
+| left, right | turn |
+| mouse | turn (the cursor is captured during play) |
+| A, D | strafe |
+| Ctrl, Space, Enter or left mouse button | fire; confirm in the menus and story screens |
+| Escape | menu during play: options, back to the title, quit |
+| F10 | resolution of the 3D picture (Amiga 426 × 240, low, high, the screen's own) |
+| F11 or Alt+Enter | full screen |
+| F12 | rendering settings |
 
-The simulation runs at a **fixed time step** of 1/50 s — the Amiga's PAL refresh, with logic every
-other step, paced by the kit's window: gameplay stays at the original's speed whatever the
-display framerate (60, 144 Hz…). Only the **player speed** can be raised (`PLAYER SPEED`,
-×1.0 by default) — monsters and bullets keep their original speed.
+The movement and fire keys can be changed in the **OPTIONS** menu. Gamepads work as they are plugged in: D-pad to
+walk and turn, shoulder buttons to strafe, A to fire, Start or Select for the menu. On Android: the kit's touch pad
+(D-pad, FIRE, the two strafe buttons, MENU), and dragging on the picture turns.
+
+### Options
+
+The **OPTIONS** menu sets the field of view, the mouse sensitivity, the player's speed (monsters and shots keep the
+original speed), the size of the particles (blood drops are one pixel in the original, invisible at 3D scale), the
+**shadows**, the **relief** of the textures, and the keys. The choices are kept in
+`~/.gloom-java/rebirth.properties`; the display settings in `~/.amiga-ports/gloom-rebirth/display.properties`.
+
+The game runs at 50 steps a second, as on a PAL Amiga, whatever the rate of the screen.
 
 ### HD textures (optional)
 
-Rebirth looks for PNGs in `hd/<episode>/` (e.g. `hd/map1/wall_7.png`, `floor.png`, `roof.png`) and
-falls back to the original 64×64 textures if the file is missing. Production pipeline:
+Rebirth uses upscaled textures when it finds them in `hd/<episode>/` (`wall_<slot>.png`, `floor.png`, `roof.png`),
+or in the folder given by `-Dgloom.hdroot=`; otherwise it uses the original 64 × 64 textures. These pictures are
+derived from the game's textures, so they are not distributed: they are made locally from your own disks, with the
+development tools, outside this repository.
 
-```bash
-gradle dumpTextures -Dmap=map1_1          # → ../rebirth-docs/gloom-rebirth/hd_src/map1/*.png
-python scripts/upscale-textures.py --src ../rebirth-docs/gloom-rebirth/hd_src --out ../rebirth-docs/gloom-rebirth/hd
-```
+## How the picture is made
 
-`upscale-textures.py` walks `hd_src/` recursively (the per-episode tree is kept) and
-uses Real-ESRGAN ncnn if it is on the `PATH` (`realesrgan-ncnn-vulkan`, `x4plus-anime` model, the
-best on pixel art), otherwise falls back to Pillow/LANCZOS without AI. Its defaults `--src hd_src --out hd`
-assume it is run from the assets root, hence the explicit paths above.
+| Element | In 3D |
+|---|---|
+| Walls, doors, rotating walls | textured quads built from the zones of the map, rebuilt when a door or an animation moves |
+| Floor and ceiling | textured planes, with a shading of the corners computed from the walls |
+| Monsters, objects, gibs, sparks | the original sprites, facing the camera, with the 8 directions of the original, lit like the walls; the translucent and "invisible" renderings and the thermal goggles are kept |
+| Lights | up to 24 point lights: in front of the luminous walls of the level (some flicker), the torch carried by the player, the muzzle flash, each shot |
+| Shadows | soft shadows of the walls and the monsters for each light, computed on the map (2.5D) and sent to the graphics card as a texture |
+| Relief | normal maps and shininess derived from the original textures |
+| Glow, fog | luminous textures and shots glow (bloom); fog with the distance; filmic tone mapping |
+| Effects of the original | red veil when hit, pixel effect of the teleporters and the level exit, the Gloom Deluxe panel and gun over the picture |
+| Menus, story screens | the 2D screens of gloom-java, centred in the picture |
 
-### OPTIONS menu
+The 2D rasteriser of gloom-java also runs at every step, off screen, because some effects of the game (the blood
+splashed on the view) draw their random numbers there: the game stays exactly the same as in the 2D version.
 
-Persisted in `~/.gloom-java/rebirth.properties`: FOV, mouse sensitivity, player speed, **particle
-size** (`PARTICLES`, enlarges blood/sparks/gibs — see below) and remapping of the 7 keys.
+## How the code is organised
 
-> **Fidelity note** — blood drops are **one pixel** in the original engine and
-> sparks/gibs a few pixels: at 3D scale they simply disappear.
-> Hence the `PARTICLES` setting (×0.5 → ×4, default ×1.5), which enlarges them without touching monsters
-> or items.
+| Class | Contents |
+|---|---|
+| `Rebirth` | the 3D game: camera, lights, shadows, sprites, menus, options |
+| `Renderer` | the OpenGL renderer: shaders, lighting, shadows, bloom, fog |
+| `LevelView` | reading the world of the engine: walls, doors, textures, sprites |
+| `Shadows` | the shadow maps of the lights |
+| `Materials` | colour and relief textures |
+| `Options`, `Main`, `DesktopGlue`, `HostGlue` | settings and start-up on PC |
+| `android/` | the Android activity (`RebirthActivity`) |
 
----
+## Known differences
 
-## 3. Progress
+- the view is in 3D with a free field of view, so what is seen around corners differs from the original;
+- the size of the particles can be enlarged (×1.5 by default);
+- the player's speed can be raised in the options;
+- the differences of gloom-java with the original game apply too (no 2-player mode, no Defender mini-game).
 
-| # | Subsystem | Status |
-|---|---|---|
-| R1 | Rebirth: level geometry (walls, floor/ceiling, animated doors) | ✅ `gloom.rebirth.Rebirth` — `gradle rebirth` |
-| R2 | Rebirth: billboards (monsters/items/gibs/sparks) + gore decals + blood | ✅ `gloom.rebirth.Rebirth` — `gradle rebirth -Dkit.screenshot=rebirth.png` |
-| R3 | Rebirth: dynamic lighting + post-effects + mouselook + HUD | ✅ `gloom.rebirth.Rebirth` |
-| R4 | Rebirth: per-episode HD textures (`hd/<episode>/`) + extraction/upscale | ✅ `gradle dumpTextures` + `scripts/upscale-textures.py` |
-| R6 | Rebirth: Gloom Deluxe HUD panel + on-screen weapon (overlay, crisp pixels) | ✅ `gloom.host.Panel`/`Gun` (gloom-java) — `Rebirth.updateDeluxeOverlay` |
-| R5 | Rebirth: persisted OPTIONS menu (remappable controls, comfort, particles) | ✅ `gloom.rebirth.Options` — `~/.gloom-java/rebirth.properties` |
+## Origin of the sources
 
----
+The source code of *Gloom* (68020 assembly and Blitz Basic 2, written by Mark Sibly at Black Magic Software) was
+published in **May 2017** in the [earok/GloomAmiga](https://github.com/earok/GloomAmiga) repository, under a
+licence that places "the included `.s` files and `.bb2` files (the source code)" in the public domain and does not
+cover any other asset. The engine of gloom-java was written from it; the 3D view is new code. The original source
+code is not included in this repository.
 
-## 4. Legal Notice & Game Assets
+## Legal Notice & Game Assets
 
 ### Independent Engine Implementation
 
-This project is an independent reimplementation of the *Gloom* engine, designed to reproduce the original game's behavior on modern platforms.
+This project is an independent reimplementation of the *Gloom* engine, designed to reproduce the original game's
+behaviour on modern platforms, with a new 3D view.
 
-The engine has been developed from the original source code (`.s`/`.bb2`), released into the public domain ([earok/GloomAmiga](https://github.com/earok/GloomAmiga)), through technical analysis and compatibility testing. That source code is not included in this repository; the 3D view compiles the gloom-java port's simulation.
+The engine was written from the original source code released into the public domain (see
+[Origin of the sources](#origin-of-the-sources)). It does not include or redistribute the original game's
+executables, and no emulator.
+
+### Rights holders
+
+The holders of the rights were researched in December 2026, from public sources only (this is not legal advice):
+
+- *Gloom* was developed by **Black Magic Software** (Auckland, New Zealand): Mark Sibly (programming), Kurt and Hans
+  Butler (graphics), Kev Stannard (music). It was published in 1995 by **Guildhall Leisure Services**, and *Gloom
+  Deluxe* in 1996. The terms of the publishing contract are not public.
+- The source code was released into the public domain in 2017; no written statement by Mark Sibly about that
+  release was found. Mark Sibly passed away in December 2024.
+- The graphics, music, maps and the Gloom name are not covered by that release. They most likely belong to the
+  members of Black Magic or their heirs, perhaps with a share for the publisher; no trace of a later sale of the
+  rights was found.
+
+If you hold the rights, or know who does, please open an issue or contact the author: we will gladly ask for your
+permission, credit you as you wish, or take the project down at your request. Until then, any request for removal
+will be honoured without argument.
 
 ### Original Game Files
 
-This project requires original game files, such as Amiga ADF disk images, to run.
+This project requires original game files to run.
 
 **Original game files are not included in this project.**
 
-Users must obtain and provide their own game files from a legally authorized source. Before downloading or using this engine, users are required to confirm that they possess a legally obtained copy of the original game.
+Users must obtain and provide their own game files from a legally authorized source. Before downloading or using
+this engine, users are required to confirm that they possess a legally obtained copy of the original game.
 
-The game reads the two **Gloom Deluxe** floppy images and offers to download them from [Amiga Museum](https://amigamuseum.emu-france.info) on first run, doing nothing without the user's consent. HD textures, derived from the game's, are not versioned.
+The port is developed and tested only on preservation images of the original, unmodified release (IPF images of
+the Software Preservation Society, with their official SPS numbers). It does not rely on, and does not support,
+cracked or otherwise modified versions of the game.
+
+Neither the repository, the PC package nor the APK contains the game data, and the program never downloads it. The
+HD textures, derived from the game's, are not distributed either.
 
 Eloane Studio does not host, distribute, or provide unauthorized copies of copyrighted game assets.
 
+### Screenshots
+
+The screenshots in this README are taken from this project running, only to illustrate it. The game's name, title,
+graphics and all original assets shown remain the property of their respective authors and rights holders.
+
 ### Copyright & Trademarks
 
-All original game names, trademarks, graphics, music, and other proprietary assets of *Gloom* remain the property of their respective copyright holders (Black Magic Software).
+All original game names, trademarks, graphics, music, levels and other proprietary assets of *Gloom* remain the
+property of their respective copyright holders.
 
-This project is an independent, unofficial implementation and is not affiliated with, endorsed by, or sponsored by the original game's developers or publishers.
+This project is an independent, unofficial implementation and is not affiliated with, endorsed by, or sponsored
+by the original game's developers or publishers.
+
+This project is strictly non-commercial; if a rights holder wishes it to be taken down, just open an issue or
+contact the author.
+
+### License
+
+The code of this repository is under the [MIT license](LICENSE). It covers neither the game data, which this
+repository does not contain, nor the Eloane Studio name and logo: see
+[branding/LICENSE.md](https://github.com/guillaumemonet/amiga-port-kit/blob/main/branding/LICENSE.md) in
+amiga-port-kit.
 
 ### Preservation
 
-The purpose of this project is to preserve the technical behavior and gameplay experience of classic video games while making them accessible on modern systems.
+The purpose of this project is to preserve the technical behavior and gameplay experience of classic video games
+while making them accessible on modern systems.
 
 The engine is provided for compatibility, preservation, and educational purposes.
 
-### Credits
+## Credits
 
-Original engine: **Black Magic Software** (1995). Port and 3D view: **Guillaume Monet**.
+Original game: **Black Magic Software** (Mark Sibly, Kurt and Hans Butler, Kev Stannard), published by **Guildhall
+Leisure Services** (1995). Java version and 3D view: **[Guillaume Monet](https://github.com/guillaumemonet)**,
+[Eloane Studio](https://studio.eloane.fr/en/). Start-up screen, disk reading, display and sound:
+[amiga-port-kit](https://github.com/guillaumemonet/amiga-port-kit).

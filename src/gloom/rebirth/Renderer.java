@@ -10,34 +10,31 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Le dessin OpenGL de la vue 3D, sur le mode 3D du kit (desktop et Android).
+ * Le dessin OpenGL de la vue 3D, sur le mode 3D du kit (OpenGL 2.1 sur PC, OpenGL ES 2.0 sur
+ * Android).
  *
- * Ce que jMonkeyEngine faisait pour Rebirth, refait à la main et au plus près, avec sa correction
- * gamma (active par défaut depuis jME 3.3 : textures décodées en linéaire, éclairage et effets en
- * linéaire, image encodée en sRVB à la sortie, atténuation des lumières de sa variante SRGB) : le matériau
- * {@code Lighting.j3md} (ambiante, soleil, lumières ponctuelles à atténuation linéaire, en une
- * passe), le {@code FogFilter} (même formule, calculée par pixel au lieu d'une passe sur la
- * profondeur) et le {@code BloomFilter} en mode scène (extraction {@code pow(c, exposition)}, flou
- * à 9 points en deux passes, ajout × intensité). Les ombres du soleil ne sont pas reprises : en
- * intérieur, elles ne se voyaient guère.
+ * <p>Éclairage par pixel, en linéaire : une lumière ambiante assombrie dans les recoins (occlusion
+ * tirée de la distance aux murs), puis chaque lumière ponctuelle (lampes du niveau, torche, flamme
+ * du tir, balles) avec son atténuation, son ombre ({@link Shadows}), le relief des textures (normal
+ * maps tirées de leur luminance) et un reflet spéculaire. Les textures lumineuses émettent leur
+ * propre lumière. Ensuite le brouillard, un tone mapping filmique, puis le bloom (extraction, flou
+ * à 9 points en deux passes, ajout) et la surimpression 2D (arme, panneau, textes).</p>
  *
- * {@link Rebirth} remplit une {@link Scene} à chaque pas du jeu ; ce rendu la dessine à chaque
- * image, la caméra glissant d'un pas à l'autre.
+ * <p>{@link Rebirth} remplit une {@link Scene} à chaque pas du jeu ; ce rendu la dessine à chaque
+ * image, la caméra glissant d'un pas à l'autre.</p>
  */
 final class Renderer {
 
-    /** Lumières ponctuelles d'une image : celles du niveau (14), la torche, le flash, les balles. */
+    /** Lumières ponctuelles d'une image : lampes du niveau, torche, flamme du tir, balles. */
     static final int MAX_LIGHTS = 24;
+    /** Lignes de la texture d'ombres (une par lumière qui projette une ombre). */
+    static final int SHADOW_ROWS = 32;
 
-    private static final float NEAR = 0.1f, FAR = 400f;
-    /** Décalage de profondeur des portes (le PolyOffset de jME) et des décals de sol. */
-    private static final float DOOR_BIAS = 4e-4f, GORE_BIAS = 3e-4f;
-    private static final float AMBIENT = 0.22f;
-    private static final float SUN = 0.35f;
-    /** Direction VERS le soleil : l'opposé de (-0.4, -0.9, -0.3), normalisé. */
-    private static final float[] SUN_DIR = normalize(0.4f, 0.9f, 0.3f);
-    private static final float[] BACKGROUND = {0.02f, 0.02f, 0.04f};
-    private static final float[] FOG_COLOUR = {0.03f, 0.03f, 0.06f};
+    private static final float NEAR = 0.05f, FAR = 400f;
+    private static final float GORE_BIAS = 3e-4f;
+    private static final float[] BACKGROUND = {0.0f, 0.0f, 0.0f};
+    private static final float[] FOG_COLOUR = {0.012f, 0.012f, 0.02f};
+    private static final int STRIDE = 11 * 4;
 
     // ------------------------------------------------------------------ ce que le jeu remplit
 
@@ -60,18 +57,39 @@ final class Renderer {
         }
     }
 
-    /** Des triangles d'une même texture : x, y, z, nx, ny, nz, u, v par sommet. */
+    /** Une texture et ce qui en fait une matière : relief et reflets, lumière propre. */
+    static final class Material {
+        final Tex colour;
+        /** Normales (RVB) et intensité du reflet (A) ; null = surface lisse. */
+        final Tex normal;
+        /** Les pixels clairs émettent leur propre lumière (lampes, écrans). */
+        final float emissive;
+        /** Ajourée : ses texels transparents sont des trous. */
+        final boolean cut;
+
+        Material(Tex colour, Tex normal, float emissive, boolean cut) {
+            this.colour = colour;
+            this.normal = normal;
+            this.emissive = emissive;
+            this.cut = cut;
+        }
+    }
+
+    /** Ombrage ambiant : aucun, sol ou plafond (distance aux murs), mur (coins et arêtes). */
+    static final int AO_NONE = 0, AO_FLAT = 1, AO_WALL = 2;
+
+    /** Des triangles d'une même matière : x, y, z, normale, tangente, u, v par sommet. */
     static final class Batch {
-        final Tex tex;
+        final Material mat;
         final float[] v;
-        final boolean cut, door, lit;
+        final int ao;
+        final boolean lit;
         int vbo, gen = -1;
 
-        Batch(Tex tex, float[] v, boolean cut, boolean door, boolean lit) {
-            this.tex = tex;
+        Batch(Material mat, float[] v, int ao, boolean lit) {
+            this.mat = mat;
             this.v = v;
-            this.cut = cut;
-            this.door = door;
+            this.ao = ao;
             this.lit = lit;
         }
     }
@@ -80,16 +98,20 @@ final class Renderer {
     static final class Sprite {
         Tex tex;
         float x, y, z, w, h;
-        /** {@link #NORM}, {@link #TRANS} ou {@link #INVS}, comme Render.OBJ_*. */
+        /** {@link #NORM}, {@link #TRANS}, {@link #INVS} ou {@link #GLOW} (balles, étincelles). */
         int mode;
         /** Son jumeau « rayons X » de la vision thermique. */
         boolean thermo;
     }
 
-    static final int NORM = 0, TRANS = 1, INVS = 2;
+    static final int NORM = 0, TRANS = 1, INVS = 2, GLOW = 3;
 
     static final class Light {
         float x, y, z, r, g, b, radius;
+        /** Cône (torche) : direction horizontale et cosinus du bord ; {@code cos < -1} = dans tous les sens. */
+        float dx, dz, cos = -2f;
+        /** Ligne de la texture d'ombres, ou −1 : pas d'ombre. */
+        int shadowRow = -1;
 
         Light set(float x, float y, float z, float r, float g, float b, float radius) {
             this.x = x;
@@ -101,13 +123,17 @@ final class Renderer {
             this.radius = radius;
             return this;
         }
+
+        boolean on() {
+            return r + g + b > 0f;
+        }
     }
 
     /** Une image de la vue 3D, telle que le jeu l'a laissée au dernier pas. */
     static final class Scene {
-        /** Caméra au pas précédent et à ce pas : x, z, angle (radians). */
-        final float[] before = new float[3], now = new float[3];
-        float eyeY, fovY = 100f;
+        /** Caméra au pas précédent et à ce pas : x, z, angle (radians), hauteur de l'œil. */
+        final float[] before = new float[4], now = new float[4];
+        float fovY = 100f;
         final List<Batch> walls = new ArrayList<>(), planes = new ArrayList<>(), gore = new ArrayList<>();
         final List<Sprite> sprites = new ArrayList<>();
         /** Gouttes de sang : x, y, z, r, g, b. */
@@ -115,13 +141,25 @@ final class Renderer {
         int bloodCount;
         float bloodHalf;
         final List<Light> lights = new ArrayList<>();
+        float ambient = 0.16f;
+        /** Ombres : une ligne de {@link Shadows#BINS} texels par lumière ; {@code shadowRev} change à chaque calcul. */
+        Shadows shadows;
+        int shadowRev;
+        /** Distance aux murs vue de dessus (octets, 0 = contre un mur), pour l'ombrage ambiant. */
+        byte[] ao;
+        int aoW, aoH, aoRev;
+        /** Origine (coin) et taille d'un texel de {@link #ao}, en unités 3D. */
+        float aoX, aoZ, aoCell;
         /** Surimpression (arme, panneau, textes), ARGB du haut vers le bas, sur toute l'image. */
         int[] overlay;
         int overlayW, overlayH, overlayRev;
         /** Voile rouge (coups, mort) : son opacité. */
         float red;
-        boolean fog = true, bloom = true;
-        float bloomIntensity = 1.3f, bloomExposure = 2.2f, bloomDownsample = 1f;
+        /** Téléport, sortie : taille des blocs de pixels de l'original (pixels d'un écran de 240 lignes), 0 = aucun. */
+        int pixel;
+        boolean fog = true, bloom = true, shadowsOn = true, relief = true;
+        float exposure = 1.1f;
+        float bloomIntensity = 0.9f, bloomExposure = 2.4f, bloomDownsample = 2f;
     }
 
     // ------------------------------------------------------------------ état OpenGL
@@ -136,11 +174,15 @@ final class Renderer {
     private Tex overlayTex;
     private int overlayRev = -1;
     private ByteBuffer overlayBytes;
+    private int shadowTex, shadowRev = -1, aoTex, aoRev = -1, aoTexW, aoTexH;
+    private ByteBuffer aoBytes;
+    private final Tex flatNormal = solid(0x8080ff00), white = solid(0xffffffff);
 
     // uniformes du programme éclairé
-    private int uMvp, uBias, uTex, uColor, uAmbient, uLit, uCut, uSunDir, uSunCol, uLights, uEye, uFwd,
-            uFogColor, uFog;
-    private final int[] uLightPos = new int[MAX_LIGHTS], uLightCol = new int[MAX_LIGHTS];
+    private int uMvp, uBias, uTex, uNormalMap, uShadow, uAo, uColor, uAmbient, uLit, uCut, uEmissive, uRelief,
+            uAoMode, uAoMap, uLights, uEye, uFwd, uFogColor, uFog, uExposure, uShadowsOn, uWallH, uTopRange;
+    private final int[] uLightPos = new int[MAX_LIGHTS], uLightCol = new int[MAX_LIGHTS],
+            uLightSpot = new int[MAX_LIGHTS];
 
     private final float[] mvp = new float[16];
     private final float[] eye = new float[3], fwd = new float[3], right = new float[3];
@@ -155,7 +197,11 @@ final class Renderer {
         bloomB.forget();
         overlayTex = null;
         overlayRev = -1;
-        lit = gl.program(LIT_VS, LIT_FS, "aPos", "aNormal", "aUv");
+        shadowTex = 0;
+        shadowRev = -1;
+        aoTex = 0;
+        aoRev = -1;
+        lit = gl.program(LIT_VS, LIT_FS, "aPos", "aNormal", "aTangent", "aUv");
         colour = gl.program(COLOUR_VS, COLOUR_FS, "aPos", "aColor");
         extract = gl.program(POST_VS, EXTRACT_FS, "aPos");
         blur = gl.program(POST_VS, BLUR_FS, "aPos");
@@ -165,20 +211,30 @@ final class Renderer {
         uMvp = gl.glGetUniformLocation(lit, "uMvp");
         uBias = gl.glGetUniformLocation(lit, "uBias");
         uTex = gl.glGetUniformLocation(lit, "uTex");
+        uNormalMap = gl.glGetUniformLocation(lit, "uNormalMap");
+        uShadow = gl.glGetUniformLocation(lit, "uShadow");
+        uAo = gl.glGetUniformLocation(lit, "uAo");
         uColor = gl.glGetUniformLocation(lit, "uColor");
         uAmbient = gl.glGetUniformLocation(lit, "uAmbient");
         uLit = gl.glGetUniformLocation(lit, "uLit");
         uCut = gl.glGetUniformLocation(lit, "uCut");
-        uSunDir = gl.glGetUniformLocation(lit, "uSunDir");
-        uSunCol = gl.glGetUniformLocation(lit, "uSunCol");
+        uEmissive = gl.glGetUniformLocation(lit, "uEmissive");
+        uRelief = gl.glGetUniformLocation(lit, "uRelief");
+        uAoMode = gl.glGetUniformLocation(lit, "uAoMode");
+        uAoMap = gl.glGetUniformLocation(lit, "uAoMap");
         uLights = gl.glGetUniformLocation(lit, "uLights");
         uEye = gl.glGetUniformLocation(lit, "uEye");
         uFwd = gl.glGetUniformLocation(lit, "uFwd");
         uFogColor = gl.glGetUniformLocation(lit, "uFogColor");
         uFog = gl.glGetUniformLocation(lit, "uFog");
+        uExposure = gl.glGetUniformLocation(lit, "uExposure");
+        uShadowsOn = gl.glGetUniformLocation(lit, "uShadowsOn");
+        uWallH = gl.glGetUniformLocation(lit, "uWallH");
+        uTopRange = gl.glGetUniformLocation(lit, "uTopRange");
         for (int i = 0; i < MAX_LIGHTS; i++) {
             uLightPos[i] = gl.glGetUniformLocation(lit, "uLightPos[" + i + "]");
             uLightCol[i] = gl.glGetUniformLocation(lit, "uLightCol[" + i + "]");
+            uLightSpot[i] = gl.glGetUniformLocation(lit, "uLightSpot[" + i + "]");
         }
         quad = gl.glGenBuffer();
         gl.glBindBuffer(Gl.GL_ARRAY_BUFFER, quad);
@@ -193,6 +249,12 @@ final class Renderer {
     void dispose(Tex t) {
         if (t != null && t.gen == gen && t.id != 0) deadTextures.add(t.id);
         if (t != null) t.gen = -1;
+    }
+
+    void dispose(Material m) {
+        if (m == null) return;
+        dispose(m.colour);
+        dispose(m.normal);
     }
 
     void dispose(Batch b) {
@@ -218,16 +280,17 @@ final class Renderer {
         float[] view = lookAt(eye[0], eye[1], eye[2], eye[0] + fwd[0], eye[1], eye[2] + fwd[2]);
         multiply(proj, view, mvp);
 
-        if (s.bloom) sceneTarget.bind(gl, w, h);
+        boolean post = s.bloom || s.pixel >= 2;
+        if (post) sceneTarget.bind(gl, w, h);
         gl.glViewport(0, 0, w, h);
-        gl.glClearColor(encode(BACKGROUND[0]), encode(BACKGROUND[1]), encode(BACKGROUND[2]), 1f);
+        gl.glClearColor(BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], 1f);
         gl.glClear(Gl.GL_COLOR_BUFFER_BIT | Gl.GL_DEPTH_BUFFER_BIT);
         drawWorld(gl, s);
 
         gl.glDisable(Gl.GL_DEPTH_TEST);
         gl.glDepthMask(true);
         gl.glDisable(Gl.GL_BLEND);
-        if (s.bloom) bloom(gl, s, w, h, kit);
+        if (post) bloom(gl, s, w, h, kit);
         drawOverlay(gl, s);
         if (s.red > 0f) {
             gl.glEnable(Gl.GL_BLEND);
@@ -238,23 +301,23 @@ final class Renderer {
             gl.glDisable(Gl.GL_BLEND);
         }
         gl.glBindBuffer(Gl.GL_ARRAY_BUFFER, 0);
+        gl.glActiveTexture(Gl.GL_TEXTURE0);
         gl.glUseProgram(0);
     }
 
-    /** La caméra entre deux pas : position et angle glissent (au plus court pour l'angle). */
+    /** La caméra entre deux pas : position, hauteur et angle glissent (au plus court pour l'angle). */
     private void camera(Scene s, double t) {
         float[] a = s.before, b = s.now;
         float x = (float) (a[0] + (b[0] - a[0]) * t), z = (float) (a[1] + (b[1] - a[1]) * t);
-        double d = b[2] - a[2];
-        d = Math.IEEEremainder(d, Math.PI * 2);
+        double d = Math.IEEEremainder(b[2] - a[2], Math.PI * 2);
         double th = a[2] + d * t;
         eye[0] = x;
-        eye[1] = s.eyeY;
+        eye[1] = (float) (a[3] + (b[3] - a[3]) * t);
         eye[2] = z;
         fwd[0] = (float) -Math.sin(th);
         fwd[1] = 0f;
         fwd[2] = (float) Math.cos(th);
-        // droite de l'écran = avant × haut, comme l'axe X d'un BillboardControl
+        // droite de l'écran = avant × haut
         right[0] = -fwd[2];
         right[1] = 0f;
         right[2] = fwd[0];
@@ -264,36 +327,52 @@ final class Renderer {
         gl.glEnable(Gl.GL_DEPTH_TEST);
         gl.glDepthFunc(Gl.GL_LEQUAL);
         gl.glDepthMask(true);
-        gl.glDisable(Gl.GL_CULL_FACE);              // tous les matériaux de Rebirth sont double face
+        gl.glDisable(Gl.GL_CULL_FACE);              // les murs se voient des deux côtés
         gl.glDisable(Gl.GL_BLEND);
         gl.glUseProgram(lit);
         gl.glUniformMatrix4fv(uMvp, mvp);
         gl.glUniform1i(uTex, 0);
-        gl.glUniform3f(uSunDir, SUN_DIR[0], SUN_DIR[1], SUN_DIR[2]);
-        gl.glUniform3f(uSunCol, SUN, SUN, SUN);
+        gl.glUniform1i(uNormalMap, 1);
+        gl.glUniform1i(uShadow, 2);
+        gl.glUniform1i(uAo, 3);
         gl.glUniform3f(uEye, eye[0], eye[1], eye[2]);
         gl.glUniform3f(uFwd, fwd[0], fwd[1], fwd[2]);
         gl.glUniform3f(uFogColor, FOG_COLOUR[0], FOG_COLOUR[1], FOG_COLOUR[2]);
         gl.glUniform1f(uFog, s.fog ? 1f : 0f);
+        gl.glUniform1f(uExposure, s.exposure);
+        gl.glUniform1f(uWallH, LevelView.WALL_H);
+        gl.glUniform1f(uTopRange, Shadows.TOP_RANGE);
+        boolean shadows = s.shadowsOn && s.shadows != null;
+        gl.glUniform1f(uShadowsOn, shadows ? 1f : 0f);
         int n = 0;
         for (Light l : s.lights) {
             if (n == MAX_LIGHTS) break;
-            if (l.r + l.g + l.b <= 0f) continue;    // éteinte
-            gl.glUniform4f(uLightPos[n], l.x, l.y, l.z, 1f / l.radius);
-            gl.glUniform3f(uLightCol[n], l.r, l.g, l.b);
+            if (!l.on()) continue;
+            float row = shadows && l.shadowRow >= 0 ? (l.shadowRow + 0.5f) / SHADOW_ROWS : -1f;
+            gl.glUniform4f(uLightPos[n], l.x, l.y, l.z, l.radius);
+            gl.glUniform4f(uLightCol[n], l.r, l.g, l.b, row);
+            gl.glUniform4f(uLightSpot[n], l.dx, 0f, l.dz, l.cos);
             n++;
         }
         gl.glUniform1i(uLights, n);
-        gl.glActiveTexture(Gl.GL_TEXTURE0);
 
-        for (Batch b : s.walls) drawBatch(gl, b, b.door ? DOOR_BIAS : 0f, AMBIENT);
-        for (Batch b : s.planes) drawBatch(gl, b, 0f, AMBIENT);
-        for (Batch b : s.gore) drawBatch(gl, b, GORE_BIAS, AMBIENT);
+        gl.glActiveTexture(Gl.GL_TEXTURE2);
+        gl.glBindTexture(Gl.GL_TEXTURE_2D, shadowTexture(gl, s));
+        gl.glActiveTexture(Gl.GL_TEXTURE0 + 3);
+        gl.glBindTexture(Gl.GL_TEXTURE_2D, aoTexture(gl, s));
+        gl.glUniform4f(uAoMap, s.aoX, s.aoZ, s.aoW > 0 ? 1f / (s.aoW * s.aoCell) : 0f,
+                s.aoH > 0 ? 1f / (s.aoH * s.aoCell) : 0f);
+        gl.glUniform1f(uRelief, s.relief ? 1f : 0f);
+
+        for (Batch b : s.walls) drawBatch(gl, s, b, 0f);
+        for (Batch b : s.planes) drawBatch(gl, s, b, 0f);
+        for (Batch b : s.gore) drawBatch(gl, s, b, GORE_BIAS);
         gl.glUniform1f(uBias, 0f);
+        gl.glUniform1f(uAoMode, AO_NONE);
 
         // les sprites : quatre coins face caméra, rangés à la suite dans le buffer de flux
         List<Sprite> sprites = s.sprites;
-        FloatBuffer f = stream(sprites.size() * 6 * 8);
+        FloatBuffer f = stream(sprites.size() * 6 * 11);
         for (Sprite sp : sprites) {
             float hw = sp.w / 2f, hh = sp.h / 2f;
             float nx = -fwd[0], nz = -fwd[2];
@@ -311,17 +390,18 @@ final class Renderer {
         gl.glBindBuffer(Gl.GL_ARRAY_BUFFER, stream);
         gl.glBufferData(Gl.GL_ARRAY_BUFFER, f, Gl.GL_STREAM_DRAW);
         litAttributes(gl);
-        // opaques d'abord (matériau éclairé, ambiante 0.9 : lumineux par défaut)
+        normalMap(gl, null);
+        // opaques d'abord
         for (int i = 0; i < sprites.size(); i++) {
             Sprite sp = sprites.get(i);
             if (sp.mode != NORM) continue;
-            material(gl, sp.tex, 1f, 1f, 1f, 1f, true, 0.9f * AMBIENT, 0.5f);
+            material(gl, sp.tex, 1f, 1f, 1f, 1f, true, s.ambient * 1.6f, 0.5f, 0f);
             gl.glDrawArrays(Gl.GL_TRIANGLES, i * 6, 6);
         }
 
         drawBlood(gl, s);
 
-        // le seau transparent de jME : du plus loin au plus près, sans écrire la profondeur
+        // transparents et lumineux : du plus loin au plus près, sans écrire la profondeur
         List<int[]> order = new ArrayList<>();
         for (int i = 0; i < sprites.size(); i++) {
             Sprite sp = sprites.get(i);
@@ -342,13 +422,24 @@ final class Renderer {
                 // vision thermique : seulement là où le sprite est caché, en n'en gardant que le bleu
                 gl.glDisable(Gl.GL_BLEND);
                 gl.glDepthFunc(Gl.GL_GREATER);
-                material(gl, sp.tex, 0f, 0f, 1f, 1f, false, 0f, 0.5f);
+                material(gl, sp.tex, 0f, 0f, 1f, 1f, false, 0f, 0.5f, 0f);
             } else {
                 gl.glEnable(Gl.GL_BLEND);
-                gl.glBlendFunc(Gl.GL_SRC_ALPHA, Gl.GL_ONE_MINUS_SRC_ALPHA);
                 gl.glDepthFunc(Gl.GL_LEQUAL);
-                if (sp.mode == TRANS) material(gl, sp.tex, 1f, 1f, 1f, 0.5f, true, 0.9f * AMBIENT, 0.05f);
-                else material(gl, sp.tex, 0f, 0f, 0f, 0.5f, false, 0f, 0.05f);   // fond / 2
+                switch (sp.mode) {
+                    case TRANS -> {
+                        gl.glBlendFunc(Gl.GL_SRC_ALPHA, Gl.GL_ONE_MINUS_SRC_ALPHA);
+                        material(gl, sp.tex, 1f, 1f, 1f, 0.5f, true, s.ambient * 1.6f, 0.05f, 0f);
+                    }
+                    case GLOW -> {
+                        gl.glBlendFunc(Gl.GL_SRC_ALPHA, Gl.GL_ONE);   // s'ajoute : de la lumière
+                        material(gl, sp.tex, 2.2f, 2.2f, 2.2f, 1f, false, 0f, 0.05f, 0f);
+                    }
+                    default -> {
+                        gl.glBlendFunc(Gl.GL_SRC_ALPHA, Gl.GL_ONE_MINUS_SRC_ALPHA);
+                        material(gl, sp.tex, 0f, 0f, 0f, 0.5f, false, 0f, 0.05f, 0f);   // fond / 2
+                    }
+                }
             }
             gl.glDrawArrays(Gl.GL_TRIANGLES, o[1] * 6, 6);
         }
@@ -357,7 +448,7 @@ final class Renderer {
         gl.glDisable(Gl.GL_BLEND);
     }
 
-    private void drawBatch(Gl gl, Batch b, float bias, float ambient) {
+    private void drawBatch(Gl gl, Scene s, Batch b, float bias) {
         if (b.v.length == 0) return;
         if (b.gen != gen) {
             b.vbo = gl.glGenBuffer();
@@ -370,26 +461,87 @@ final class Renderer {
         gl.glBindBuffer(Gl.GL_ARRAY_BUFFER, b.vbo);
         litAttributes(gl);
         gl.glUniform1f(uBias, bias);
-        material(gl, b.tex, 1f, 1f, 1f, 1f, b.lit, ambient, b.cut ? 0.5f : 0f);
-        gl.glDrawArrays(Gl.GL_TRIANGLES, 0, b.v.length / 8);
+        gl.glUniform1f(uAoMode, s.ao != null ? b.ao : AO_NONE);
+        normalMap(gl, b.mat.normal);
+        material(gl, b.mat.colour, 1f, 1f, 1f, 1f, b.lit, s.ambient, b.mat.cut ? 0.5f : 0f, b.mat.emissive);
+        gl.glDrawArrays(Gl.GL_TRIANGLES, 0, b.v.length / 11);
+    }
+
+    private void normalMap(Gl gl, Tex n) {
+        gl.glActiveTexture(Gl.GL_TEXTURE1);
+        gl.glBindTexture(Gl.GL_TEXTURE_2D, texture(gl, n != null ? n : flatNormal));
+        gl.glActiveTexture(Gl.GL_TEXTURE0);
     }
 
     private void material(Gl gl, Tex tex, float r, float g, float b, float a, boolean lighted, float ambient,
-            float cut) {
-        gl.glBindTexture(Gl.GL_TEXTURE_2D, texture(gl, tex));
+            float cut, float emissive) {
+        gl.glBindTexture(Gl.GL_TEXTURE_2D, texture(gl, tex != null ? tex : white));
         gl.glUniform4f(uColor, r, g, b, a);
         gl.glUniform1f(uLit, lighted ? 1f : 0f);
-        gl.glUniform3f(uAmbient, ambient, ambient, ambient);
+        gl.glUniform1f(uAmbient, ambient);
         gl.glUniform1f(uCut, cut);
+        gl.glUniform1f(uEmissive, emissive);
     }
 
     private void litAttributes(Gl gl) {
-        gl.glEnableVertexAttribArray(0);
-        gl.glEnableVertexAttribArray(1);
-        gl.glEnableVertexAttribArray(2);
-        gl.glVertexAttribPointer(0, 3, Gl.GL_FLOAT, false, 32, 0);
-        gl.glVertexAttribPointer(1, 3, Gl.GL_FLOAT, false, 32, 12);
-        gl.glVertexAttribPointer(2, 2, Gl.GL_FLOAT, false, 32, 24);
+        for (int i = 0; i < 4; i++) gl.glEnableVertexAttribArray(i);
+        gl.glVertexAttribPointer(0, 3, Gl.GL_FLOAT, false, STRIDE, 0);
+        gl.glVertexAttribPointer(1, 3, Gl.GL_FLOAT, false, STRIDE, 12);
+        gl.glVertexAttribPointer(2, 3, Gl.GL_FLOAT, false, STRIDE, 24);
+        gl.glVertexAttribPointer(3, 2, Gl.GL_FLOAT, false, STRIDE, 36);
+    }
+
+    /** La texture d'ombres, renvoyée quand le jeu l'a recalculée. */
+    private int shadowTexture(Gl gl, Scene s) {
+        if (shadowTex == 0) {
+            shadowTex = gl.glGenTexture();
+            gl.glBindTexture(Gl.GL_TEXTURE_2D, shadowTex);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_WRAP_S, Gl.GL_REPEAT);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_WRAP_T, Gl.GL_CLAMP_TO_EDGE);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_MIN_FILTER, Gl.GL_NEAREST);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_MAG_FILTER, Gl.GL_NEAREST);
+            gl.glPixelStorei(Gl.GL_UNPACK_ALIGNMENT, 1);
+            gl.glTexImage2D(Gl.GL_TEXTURE_2D, 0, Gl.GL_RGBA, Shadows.BINS, SHADOW_ROWS, 0, Gl.GL_RGBA,
+                    Gl.GL_UNSIGNED_BYTE, null);
+        }
+        gl.glBindTexture(Gl.GL_TEXTURE_2D, shadowTex);
+        if (s.shadows != null && s.shadowRev != shadowRev) {
+            shadowRev = s.shadowRev;
+            gl.glPixelStorei(Gl.GL_UNPACK_ALIGNMENT, 1);
+            s.shadows.pixels.rewind();
+            gl.glTexSubImage2D(Gl.GL_TEXTURE_2D, 0, 0, 0, Shadows.BINS, SHADOW_ROWS, Gl.GL_RGBA, Gl.GL_UNSIGNED_BYTE,
+                    s.shadows.pixels);
+        }
+        return shadowTex;
+    }
+
+    /** La distance aux murs (vue de dessus), lissée : elle donne l'ombrage des recoins. */
+    private int aoTexture(Gl gl, Scene s) {
+        if (s.ao == null) return texture(gl, white);
+        if (aoTex == 0 || aoTexW != s.aoW || aoTexH != s.aoH) {
+            if (aoTex != 0) gl.glDeleteTexture(aoTex);
+            aoTex = gl.glGenTexture();
+            aoTexW = s.aoW;
+            aoTexH = s.aoH;
+            aoRev = -1;
+            gl.glBindTexture(Gl.GL_TEXTURE_2D, aoTex);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_WRAP_S, Gl.GL_CLAMP_TO_EDGE);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_WRAP_T, Gl.GL_CLAMP_TO_EDGE);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_MIN_FILTER, Gl.GL_LINEAR);
+            gl.glTexParameteri(Gl.GL_TEXTURE_2D, Gl.GL_TEXTURE_MAG_FILTER, Gl.GL_LINEAR);
+            aoBytes = ByteBuffer.allocateDirect(s.aoW * s.aoH * 4);
+        }
+        gl.glBindTexture(Gl.GL_TEXTURE_2D, aoTex);
+        if (aoRev != s.aoRev) {
+            aoRev = s.aoRev;
+            ByteBuffer b = aoBytes;
+            b.clear();
+            for (byte v : s.ao) b.put(v).put(v).put(v).put((byte) 255);
+            b.flip();
+            gl.glPixelStorei(Gl.GL_UNPACK_ALIGNMENT, 1);
+            gl.glTexImage2D(Gl.GL_TEXTURE_2D, 0, Gl.GL_RGBA, s.aoW, s.aoH, 0, Gl.GL_RGBA, Gl.GL_UNSIGNED_BYTE, b);
+        }
+        return aoTex;
     }
 
     /** Les gouttes de sang : un carré face caméra chacune, coloré, sans texture. */
@@ -414,6 +566,7 @@ final class Renderer {
         gl.glBindBuffer(Gl.GL_ARRAY_BUFFER, bloodStream);
         gl.glBufferData(Gl.GL_ARRAY_BUFFER, f, Gl.GL_STREAM_DRAW);
         gl.glDisableVertexAttribArray(2);
+        gl.glDisableVertexAttribArray(3);
         gl.glEnableVertexAttribArray(0);
         gl.glEnableVertexAttribArray(1);
         gl.glVertexAttribPointer(0, 3, Gl.GL_FLOAT, false, 28, 0);
@@ -422,25 +575,31 @@ final class Renderer {
         gl.glUseProgram(lit);
     }
 
-    /** BloomFilter, mode scène : extraction, flou horizontal, flou vertical, ajout. */
+    /** Bloom : extraction des parties claires, flou horizontal, flou vertical, ajout. */
     private void bloom(Gl gl, Scene s, int w, int h, int kit) {
         int bw = Math.max(1, Math.round(w / s.bloomDownsample)), bh = Math.max(1, Math.round(h / s.bloomDownsample));
         bloomA.bind(gl, bw, bh);
         gl.glUseProgram(extract);
         gl.glUniform1f(gl.glGetUniformLocation(extract, "uPower"), s.bloomExposure);
         texturePass(gl, extract, sceneTarget.texture());
-        bloomB.bind(gl, bw, bh);
-        gl.glUseProgram(blur);
-        gl.glUniform2f(gl.glGetUniformLocation(blur, "uStep"), 1.5f / bw, 0f);
-        texturePass(gl, blur, bloomA.texture());
-        bloomA.bind(gl, bw, bh);
-        gl.glUseProgram(blur);
-        gl.glUniform2f(gl.glGetUniformLocation(blur, "uStep"), 0f, 1.5f / bh);
-        texturePass(gl, blur, bloomB.texture());
+        for (int pass = 0; pass < 2; pass++) {
+            float step = 1.5f + pass * 1.5f;
+            bloomB.bind(gl, bw, bh);
+            gl.glUseProgram(blur);
+            gl.glUniform2f(gl.glGetUniformLocation(blur, "uStep"), step / bw, 0f);
+            texturePass(gl, blur, bloomA.texture());
+            bloomA.bind(gl, bw, bh);
+            gl.glUseProgram(blur);
+            gl.glUniform2f(gl.glGetUniformLocation(blur, "uStep"), 0f, step / bh);
+            texturePass(gl, blur, bloomB.texture());
+        }
         gl.glBindFramebuffer(Gl.GL_FRAMEBUFFER, kit);
         gl.glViewport(0, 0, w, h);
         gl.glUseProgram(composite);
-        gl.glUniform1f(gl.glGetUniformLocation(composite, "uIntensity"), s.bloomIntensity);
+        gl.glUniform1f(gl.glGetUniformLocation(composite, "uIntensity"), s.bloom ? s.bloomIntensity : 0f);
+        // blocs de l'effet pixel, en uv
+        float block = s.pixel >= 2 ? s.pixel * h / 240f : 0f;
+        gl.glUniform2f(gl.glGetUniformLocation(composite, "uPixel"), block / w, block / h);
         gl.glActiveTexture(Gl.GL_TEXTURE1);
         gl.glBindTexture(Gl.GL_TEXTURE_2D, bloomA.texture());
         gl.glUniform1i(gl.glGetUniformLocation(composite, "uBloom"), 1);
@@ -522,23 +681,25 @@ final class Renderer {
 
     // ------------------------------------------------------------------ outils
 
+    private static Tex solid(int rgba) {
+        ByteBuffer b = ByteBuffer.allocateDirect(4);
+        b.put((byte) (rgba >>> 24)).put((byte) (rgba >> 16)).put((byte) (rgba >> 8)).put((byte) rgba).flip();
+        return new Tex(1, 1, b, false, true);
+    }
+
     private FloatBuffer stream(int n) {
         if (streamData.capacity() < n) streamData = floats(Math.max(n, streamData.capacity() * 2));
         streamData.clear();
         return streamData;
     }
 
-    private static void vertex(FloatBuffer f, float x, float y, float z, float nx, float nz, float u, float v) {
-        f.put(x).put(y).put(z).put(nx).put(0f).put(nz).put(u).put(v);
+    /** Un sommet de sprite : sa tangente est la droite de l'écran. */
+    private void vertex(FloatBuffer f, float x, float y, float z, float nx, float nz, float u, float v) {
+        f.put(x).put(y).put(z).put(nx).put(0f).put(nz).put(right[0]).put(0f).put(right[2]).put(u).put(v);
     }
 
     static FloatBuffer floats(int n) {
         return ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
-    }
-
-    /** Linéaire → sRVB, l'écriture dans un framebuffer sRVB de jME. */
-    private static float encode(float v) {
-        return (float) Math.pow(v, 1 / 2.2);
     }
 
     private static float[] normalize(float x, float y, float z) {
@@ -559,7 +720,6 @@ final class Renderer {
 
     private static float[] lookAt(float ex, float ey, float ez, float cx, float cy, float cz) {
         float[] f = normalize(cx - ex, cy - ey, cz - ez);
-        // s = f × haut, u = s × f
         float[] s = normalize(-f[2], 0f, f[0]);
         float ux = s[1] * f[2] - s[2] * f[1], uy = s[2] * f[0] - s[0] * f[2], uz = s[0] * f[1] - s[1] * f[0];
         float[] m = new float[16];
@@ -594,15 +754,18 @@ final class Renderer {
     private static final String LIT_VS = """
             attribute vec3 aPos;
             attribute vec3 aNormal;
+            attribute vec3 aTangent;
             attribute vec2 aUv;
             uniform mat4 uMvp;
             uniform float uBias;
             varying vec3 vPos;
             varying vec3 vNormal;
+            varying vec3 vTangent;
             varying vec2 vUv;
             void main() {
                 vPos = aPos;
                 vNormal = aNormal;
+                vTangent = aTangent;
                 vUv = aUv;
                 vec4 p = uMvp * vec4(aPos, 1.0);
                 p.z -= uBias * p.w;
@@ -611,56 +774,135 @@ final class Renderer {
             """;
 
     /**
-     * Lighting.j3md en une passe : ambiante × texture + Σ diffuse × texture, chaque lumière
-     * ponctuelle atténuée par (1 − d / r) / (1 + d² / r) (la variante SRGB de jME), en linéaire. Puis le FogFilter : la profondeur qu'il
-     * reconstruit (proche 0,1, distance de brouillard 120) vaut z / (0,85 z + 60) en unités du
-     * monde, et le facteur est exp2(−densité² × profondeur² × log2 e), densité 0,5.
+     * Éclairage en linéaire. Pour chaque lumière : atténuation douce {@code (1 − (d/r)²)²}, cône
+     * éventuel, ombre (trois directions voisines de sa ligne d'ombres, pour des bords doux), diffus
+     * selon la normale en relief, reflet de Blinn. L'ambiante est assombrie près des murs (sol,
+     * plafond) et dans les coins et en bas et haut des murs. Puis brouillard exponentiel, tone mapping
+     * filmique (approximation ACES) et retour en sRVB.
      */
     private static final String LIT_FS = """
             uniform sampler2D uTex;
+            uniform sampler2D uNormalMap;
+            uniform sampler2D uShadow;
+            uniform sampler2D uAo;
             uniform vec4 uColor;
-            uniform vec3 uAmbient;
+            uniform float uAmbient;
             uniform float uLit;
             uniform float uCut;
-            uniform vec3 uSunDir;
-            uniform vec3 uSunCol;
+            uniform float uEmissive;
+            uniform float uRelief;
+            uniform float uAoMode;
+            uniform vec4 uAoMap;
             uniform int uLights;
             uniform vec4 uLightPos[24];
-            uniform vec3 uLightCol[24];
+            uniform vec4 uLightCol[24];
+            uniform vec4 uLightSpot[24];
             uniform vec3 uEye;
             uniform vec3 uFwd;
             uniform vec3 uFogColor;
             uniform float uFog;
+            uniform float uExposure;
+            uniform float uShadowsOn;
+            uniform float uWallH;
+            uniform float uTopRange;
             varying vec3 vPos;
             varying vec3 vNormal;
+            varying vec3 vTangent;
             varying vec2 vUv;
+
+            float lightShadow(float row, vec3 lp, float radius) {
+                vec2 v = vPos.xz - lp.xz;
+                float dp = length(v);
+                float u = atan(v.y, v.x) * 0.15915494 + 0.5;
+                float bias = 0.03 + dp * 0.015;
+                float lit = 0.0;
+                for (int k = -1; k <= 1; k++) {
+                    vec4 s = texture2D(uShadow, vec2(u + float(k) * 0.00195313, row));
+                    float wd = (s.r * 65280.0 + s.g * 255.0) / 65535.0 * radius;
+                    float l = clamp((wd + bias - dp) / 0.04 + 0.5, 0.0, 1.0);
+                    float sd = s.b * radius;
+                    if (s.b < 0.995 && sd < dp - 0.12) {
+                        float y = lp.y + (vPos.y - lp.y) * sd / dp;
+                        float top = s.a * uTopRange;
+                        l *= clamp((y - top) / 0.06 + 0.5, 0.0, 1.0);
+                    }
+                    lit += l * (k == 0 ? 0.5 : 0.25);
+                }
+                return lit;
+            }
+
+            float ambientOcclusion(vec3 n) {
+                if (uAoMode < 0.5) return 1.0;
+                vec2 at = vPos.xz;
+                if (uAoMode > 1.5) at += n.xz * 0.35;
+                float d = texture2D(uAo, (at - uAoMap.xy) * uAoMap.zw).r;
+                float ao = mix(0.32, 1.0, smoothstep(0.0, 1.0, d));
+                if (uAoMode > 1.5) {
+                    float edge = min(vPos.y, uWallH - vPos.y);
+                    ao *= mix(0.5, 1.0, smoothstep(0.0, 0.9, edge));
+                }
+                return ao;
+            }
+
             void main() {
                 vec4 t = texture2D(uTex, vUv);
                 float a = t.a * uColor.a;
                 if (a < uCut) discard;
-                t.rgb = pow(t.rgb, vec3(2.2));
+                vec3 albedo = pow(t.rgb, vec3(2.2));
                 vec3 rgb;
                 if (uLit > 0.5) {
-                    vec3 n = normalize(vNormal);
-                    vec3 diffuse = uSunCol * max(dot(n, uSunDir), 0.0);
+                    vec3 n0 = normalize(vNormal);
+                    vec3 tg = normalize(vTangent);
+                    vec3 bt = cross(n0, tg);
+                    vec4 nm = texture2D(uNormalMap, vUv);
+                    vec3 tn = mix(vec3(0.0, 0.0, 1.0), nm.xyz * 2.0 - 1.0, uRelief);
+                    vec3 n = normalize(tg * tn.x + bt * tn.y + n0 * tn.z);
+                    vec3 viewDir = normalize(uEye - vPos);
+                    if (dot(n0, viewDir) < 0.0) { n = -n; n0 = -n0; }   // mur vu de dos
+                    float specMask = nm.a * uRelief;
+                    vec3 diffuse = vec3(0.0), spec = vec3(0.0);
                     for (int i = 0; i < 24; i++) {
                         if (i >= uLights) break;
                         vec3 d = uLightPos[i].xyz - vPos;
                         float dist = length(d);
-                        float inv = uLightPos[i].w;
-                        float att = clamp((1.0 - inv * dist) / (1.0 + inv * dist * dist), 0.0, 1.0);
-                        diffuse += uLightCol[i] * max(dot(n, d / max(dist, 0.0001)), 0.0) * att;
+                        float radius = uLightPos[i].w;
+                        if (dist >= radius) continue;
+                        vec3 l = d / max(dist, 0.0001);
+                        float q = dist / radius;
+                        float att = (1.0 - q * q);
+                        att *= att;
+                        vec4 spot = uLightSpot[i];
+                        if (spot.w > -1.5) {
+                            float c = dot(-l, normalize(vec3(spot.x, 0.0, spot.z) + vec3(0.0, -0.15, 0.0)));
+                            att *= smoothstep(spot.w, spot.w + 0.25, c);
+                        }
+                        float ndl = dot(n, l);
+                        // une face tournée à l'opposé ne reçoit rien ; le relief n'éclaire pas l'envers
+                        ndl = max(ndl, 0.0) * step(0.0, dot(n0, l) + 0.05);
+                        if (ndl * att <= 0.0) continue;
+                        float sh = 1.0;
+                        if (uShadowsOn > 0.5 && uLightCol[i].w >= 0.0) sh = lightShadow(uLightCol[i].w, uLightPos[i].xyz, radius);
+                        vec3 c = uLightCol[i].rgb * att * sh;
+                        diffuse += c * ndl;
+                        vec3 h = normalize(l + viewDir);
+                        spec += c * pow(max(dot(n, h), 0.0), 28.0) * specMask;
                     }
-                    rgb = t.rgb * (uAmbient + uColor.rgb * diffuse);
+                    float ao = ambientOcclusion(n0);
+                    rgb = albedo * (uAmbient * ao + uColor.rgb * diffuse * mix(1.0, ao, 0.4)) + spec;
                 } else {
-                    rgb = t.rgb * uColor.rgb;
+                    rgb = albedo * uColor.rgb;
+                }
+                if (uEmissive > 0.0) {
+                    float lum = dot(t.rgb, vec3(0.3, 0.59, 0.11));
+                    rgb += albedo * smoothstep(0.55, 0.85, lum) * uEmissive;
                 }
                 if (uFog > 0.5) {
                     float z = max(dot(vPos - uEye, uFwd), 0.0);
-                    float depth = z / (0.85 * z + 60.0);
-                    rgb = mix(uFogColor, rgb, clamp(exp2(-0.25 * depth * depth * 1.442695), 0.0, 1.0));
+                    rgb = mix(uFogColor, rgb, exp2(-z * z * 0.0009));
                 }
-                gl_FragColor = vec4(pow(rgb, vec3(1.0 / 2.2)), a);
+                vec3 x = rgb * uExposure;
+                x = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+                gl_FragColor = vec4(pow(x, vec3(1.0 / 2.2)), a);
             }
             """;
 
@@ -700,7 +942,7 @@ final class Renderer {
             }
             """;
 
-    /** Les poids du flou de jME (hGlow / vGlow), neuf points espacés de 1,5 texel. */
+    /** Flou à neuf points. */
     private static final String BLUR_FS = """
             uniform sampler2D uTex;
             uniform vec2 uStep;
@@ -723,9 +965,16 @@ final class Renderer {
             uniform sampler2D uTex;
             uniform sampler2D uBloom;
             uniform float uIntensity;
+            uniform vec2 uPixel;
             varying vec2 vUv;
             void main() {
-                vec3 c = pow(texture2D(uTex, vUv).rgb, vec3(2.2)) + texture2D(uBloom, vUv).rgb * uIntensity;
+                vec2 uv = vUv;
+                if (uPixel.x > 0.0) {
+                    // blocs de l'original : un demi-bloc au bord, puis des blocs entiers ; la couleur du coin
+                    vec2 k = floor((uv - 0.5 * uPixel) / uPixel);
+                    uv = max(0.5 * uPixel + k * uPixel, vec2(0.0)) + vec2(0.0005);
+                }
+                vec3 c = pow(texture2D(uTex, uv).rgb, vec3(2.2)) + texture2D(uBloom, uv).rgb * uIntensity;
                 gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
             }
             """;
