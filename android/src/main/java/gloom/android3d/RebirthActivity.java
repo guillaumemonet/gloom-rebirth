@@ -65,6 +65,9 @@ public final class RebirthActivity extends Activity {
         Rebirth.bloomExposure = getIntent().getFloatExtra("be", Rebirth.bloomExposure);
 
         game = new Rebirth(Options.load(), () -> runOnUiThread(this::finishAndRemoveTask));
+        game.playerName = android.os.Build.MODEL;
+        // jeu à deux : le Wi-Fi ne laisse passer la recherche (multicast) que si on la tient
+        game.multicast = () -> new fr.eloane.kit.net.android.MulticastHold(this);
         screen = new GameScreen(this, game, new Geometry(Rebirth.VIEW_W, Rebirth.VIEW_H, 1), TOUCH);
         screen.settings().threeD(true);
         game.settings(screen.settings());

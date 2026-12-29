@@ -103,6 +103,23 @@ original speed), the size of the particles (blood drops are one pixel in the ori
 
 The game runs at 50 steps a second, as on a PAL Amiga, whatever the rate of the screen.
 
+### Two players
+
+On the Amiga, two players linked their machines with a serial cable. Here the cable is the local network
+(home Wi-Fi or Ethernet), on PC and Android, and the two kinds of game are there: **TWO PLAYER GAME**
+(together through the levels, lives shared between levels) and **TWO PLAYER COMBAT** (a duel on the combat
+maps: space hulk, gothic tomb or hell series, from 2 to 9 lives).
+
+One player chooses **HOST GAME - PLAYER 1** and waits; the other chooses **JOIN GAME - PLAYER 2** and finds
+them by themselves. Player 1 then chooses the game (and the level to continue from, or the combat series and
+lives); each player sees the game in 3D through their own eyes, and the other player is drawn as in the
+original. Both machines run exactly the same game, so Rebirth can play against gloom-java (2D), as long as
+both have the same engine version. To keep the two machines identical, the mouse and the touch screen turn
+like the joystick during a two-player game, and the player's speed is the original one. The first time,
+Windows may ask on player 1's machine whether to let Gloom Rebirth use the network: say yes for private
+networks. The link is not encrypted: play on a network you trust. Escape (or MENU / Back on Android) leaves
+the game for both players.
+
 ### HD textures (optional)
 
 Rebirth uses upscaled textures when it finds them in `hd/<episode>/` (`wall_<slot>.png`, `floor.png`, `roof.png`),
@@ -146,7 +163,8 @@ splashed on the view) draw their random numbers there: the game stays exactly th
 - the view is in 3D with a free field of view, so what is seen around corners differs from the original;
 - the size of the particles can be enlarged (×1.5 by default);
 - the player's speed can be raised in the options;
-- the differences of gloom-java with the original game apply too (no 2-player mode, no Defender mini-game).
+- the differences of gloom-java with the original game apply too: two players play over the local network
+  instead of the serial cable (no modem dialling, no chat, no split screen on one machine), no Defender mini-game.
 
 ## Origin of the sources
 

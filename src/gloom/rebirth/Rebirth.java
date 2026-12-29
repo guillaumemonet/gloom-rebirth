@@ -103,6 +103,11 @@ public final class Rebirth implements GlGame {
     private LevelScene scene;
     private LevelScene lastScene;                                    // détecte le changement de niveau
     private Game game;                                               // séquenceur (script → histoire + niveaux)
+    private TwoPlayers two;                                          // jeu à deux sur le réseau local (null sinon)
+    /** Nom montré à l'autre joueur (jeu à deux). */
+    public String playerName = System.getProperty("user.name", "GLOOM");
+    /** Ce que le maître tient pendant qu'il attend l'autre joueur (Android : verrou multicast) ; null sinon. */
+    public java.util.function.Supplier<AutoCloseable> multicast;
     private gloom.host.Menu menu;                                    // menu titre (NEW GAME / CONTINUE / OPTIONS / ABOUT / EXIT)
     private boolean inMenu = true;                                   // true = menu/about ; false = en jeu
     private boolean aboutMode;
@@ -187,6 +192,9 @@ public final class Rebirth implements GlGame {
                 stepView();
             }
             kFire = false;
+        } else if (TwoPlayers.AUTO != null) {         // essai à deux sans joueur (-Dgloom.net=host|join)
+            two = new TwoPlayers(FB_W, FB_H, "combat".equals(System.getProperty("gloom.net.mode")), playerName, null);
+            inMenu = false;
         } else {
             menu.init(FB_W, FB_H, true);               // avec l'entrée OPTIONS (mode 3D)
         }
@@ -316,6 +324,7 @@ public final class Rebirth implements GlGame {
 
     @Override
     public void close() {
+        if (two != null) two.close();
         if (audio != null) audio.shutdown();
     }
 
@@ -369,7 +378,13 @@ public final class Rebirth implements GlGame {
         // ----- ÉCHAP contextuel -----
         boolean escNow = kEsc || escRequested;
         escRequested = false;
-        if (escNow && !prevEsc) {
+        boolean escEdge = escNow && !prevEsc;
+        if (two != null) {
+            prevEsc = escNow;
+            updateTwo(fire, escEdge);
+            return;
+        }
+        if (escEdge) {
             if (awaitingKey) awaitingKey = false;                       // annule un remap en cours
             else if (inOptions) { opt.save(); inOptions = false; menu.init(FB_W, FB_H, true); }
             else if (inMenu) onQuit.run();                              // menu → quitter
@@ -395,6 +410,14 @@ public final class Rebirth implements GlGame {
                 switch (menu.selectedAction) {
                     case NEW_GAME -> startGame(0);
                     case CONTINUE -> startGame(menu.selectedCheckpoint);
+                    case TWO_PLAYER, COMBAT -> {
+                        two = new TwoPlayers(FB_W, FB_H, menu.selectedAction == gloom.host.Menu.Action.COMBAT,
+                                playerName, multicast);
+                        game = null;
+                        lastScene = null;
+                        inMenu = false;
+                        menu.selectedAction = gloom.host.Menu.Action.NONE;
+                    }
                     case OPTIONS -> { inOptions = true; optRow = 0; pOptU = pOptD = pOptL = pOptR = pOptF = true;
                                       menu.selectedAction = gloom.host.Menu.Action.NONE; }
                     case ABOUT -> { aboutMode = true; menu.selectedAction = gloom.host.Menu.Action.NONE; }
@@ -447,6 +470,43 @@ public final class Rebirth implements GlGame {
             game.render();                              // histoire / game over → framebuffer 2D
             mouseDX = 0f;
             cameraSet = false;
+        }
+    }
+
+    /**
+     * Une image du jeu à deux : les menus de liaison ou un pas de la partie commune. Les deux machines
+     * doivent rester identiques : la souris et le toucher tournent donc comme la manette (pas
+     * d'angle posé directement), et la vitesse du joueur reste celle de l'original.
+     */
+    private void updateTwo(boolean fire, boolean back) {
+        int joyy = kFwd ? -1 : (kBack ? 1 : 0);
+        int joys = (kStrafeL || kStrafeR) ? -1 : 0;
+        int joyx = joys != 0 ? (kStrafeL ? -1 : 1) : (kLeft ? -1 : (kRight ? 1 : 0));
+        if (joyx == 0 && Math.abs(mouseDX * opt.mouseSens) > 1e-4f) joyx = mouseDX > 0 ? 1 : -1;
+        mouseDX = 0f;
+        TwoPlayers.Out out = two.frame(kFwd, kBack, fire, back, joyx, joyy, fire ? -1 : 0, joys);
+        game = two.game();
+        switch (out) {
+            case DONE -> {
+                two = null;
+                game = null;
+                scene = lastScene = null;
+                cameraSet = false;
+                if (TwoPlayers.AUTO != null) { onQuit.run(); return; }
+                inMenu = true;
+                menu.init(FB_W, FB_H, true);
+                prevMenuFire = true;
+            }
+            case STEPPED -> {
+                if (game.scene != lastScene) {
+                    scene = lastScene = game.scene;
+                    loadLevelGeometry();
+                }
+                scene = game.scene;
+                stepView();
+            }
+            case WAITING -> { }
+            case SCREEN -> cameraSet = false;
         }
     }
 

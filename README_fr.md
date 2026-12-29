@@ -108,6 +108,24 @@ dans `~/.gloom-java/rebirth.properties` ; les réglages d'affichage dans
 
 Le jeu tourne à 50 pas par seconde, comme sur un Amiga PAL, quelle que soit la fréquence de l'écran.
 
+### À deux
+
+Sur l'Amiga, deux joueurs reliaient leurs machines par un câble série. Ici, le câble est le réseau local
+(Wi-Fi de la maison ou Ethernet), sur PC et Android, et les deux sortes de parties sont là : **TWO PLAYER
+GAME** (ensemble à travers les niveaux, vies mises en commun entre les niveaux) et **TWO PLAYER COMBAT** (un
+duel sur les cartes de combat : séries vaisseau, tombeau gothique ou enfer, de 2 à 9 vies).
+
+Un joueur choisit **HOST GAME - PLAYER 1** et attend ; l'autre choisit **JOIN GAME - PLAYER 2** et le trouve
+tout seul. Le joueur 1 choisit alors la partie (et le niveau d'où reprendre, ou la série et les vies du
+combat) ; chacun voit la partie en 3D par ses propres yeux, et l'autre joueur est dessiné comme dans
+l'original. Les deux machines font tourner exactement la même partie : Rebirth peut donc jouer contre
+gloom-java (2D), pourvu que les deux aient la même version du moteur. Pour que les deux machines restent
+identiques, la souris et l'écran tactile tournent comme la manette pendant une partie à deux, et la vitesse
+du joueur est celle de l'original. La première fois, Windows peut demander sur la machine du joueur 1 s'il
+laisse Gloom Rebirth utiliser le réseau : répondre oui pour les réseaux privés. La liaison n'est pas
+chiffrée : jouer sur un réseau de confiance. Échap (ou MENU / Retour sur Android) quitte la partie pour les
+deux joueurs.
+
 ### Textures HD (facultatives)
 
 Rebirth utilise des textures agrandies quand il les trouve dans `hd/<épisode>/` (`wall_<emplacement>.png`,
@@ -151,8 +169,9 @@ projeté sur la vue) y tirent leurs nombres aléatoires : le jeu reste exactemen
 - la vue est en 3D avec un champ de vision libre : ce que l'on voit au coin des murs diffère de l'original ;
 - la taille des particules peut être agrandie (×1,5 par défaut) ;
 - la vitesse du joueur peut être augmentée dans les options ;
-- les différences de gloom-java avec le jeu d'origine s'appliquent aussi (pas de mode à deux joueurs, pas de
-  mini-jeu Defender).
+- les différences de gloom-java avec le jeu d'origine s'appliquent aussi : à deux, on joue par le réseau local
+  au lieu du câble série (pas d'appel par modem, pas de messagerie, pas d'écran partagé sur une seule machine),
+  pas de mini-jeu Defender.
 
 ## Origine des sources
 

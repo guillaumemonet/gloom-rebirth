@@ -24,8 +24,8 @@ android {
         applicationId 'gloom.rebirth'     // ≠ de l'APK 2D (gloom.android) : les deux s'installent côte à côte
         minSdk 34                 // le moteur appelle InputStream.readAllBytes (API 33), String.formatted et Stream.toList (API 34)
         targetSdk 36
-        versionCode 3
-        versionName '0.9'
+        versionCode 4
+        versionName '0.10'
     }
 
     compileOptions {
@@ -71,9 +71,11 @@ android {
 
 dependencies {
     // écran de jeu, mode 3D (OpenGL ES), pad tactile, manettes
-    implementation 'fr.eloane.kit:kit-display-android:0.14.1'
-    implementation 'fr.eloane.kit:kit-audio-android:0.14.1'      // son du moteur (gloom.KitAudio)
-    implementation 'fr.eloane.kit:kit-amiga:0.14.1'             // Crunch-Mania (gloom.Assets)
+    implementation 'fr.eloane.kit:kit-display-android:1.1.1'
+    implementation 'fr.eloane.kit:kit-audio-android:1.1.1'      // son du moteur (gloom.KitAudio)
+    implementation 'fr.eloane.kit:kit-amiga:1.1.1'             // Crunch-Mania (gloom.Assets)
+    implementation 'fr.eloane.kit:kit-net:1.1.1'                // jeu à deux sur le réseau local
+    implementation 'fr.eloane.kit:kit-net-android:1.1.1'        // multicast tenu pendant l'attente du maître
 }
 
 /** Copie config_adf.json (racine du dépôt) dans les assets, où le lanceur du kit le lit. */
